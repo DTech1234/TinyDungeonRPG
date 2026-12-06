@@ -1,0 +1,174 @@
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0d0a14;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+  overscroll-behavior: none;
+  font-family: system-ui, sans-serif;
+}
+
+#game-canvas {
+  display: block;
+  touch-action: none;
+}
+
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  body.scene-gameplay .touch-controls {
+    display: block;
+  }
+}
+
+#joystick-base {
+  position: absolute;
+  left: max(24px, env(safe-area-inset-left));
+  bottom: max(24px, env(safe-area-inset-bottom));
+  width: 110px;
+  height: 110px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+#joystick-thumb {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 50px;
+  height: 50px;
+  margin: -25px 0 0 -25px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+#attack-button {
+  position: absolute;
+  right: max(28px, env(safe-area-inset-right));
+  bottom: max(32px, env(safe-area-inset-bottom));
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  background: rgba(200, 40, 40, 0.4);
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#attack-button:active {
+  background: rgba(220, 60, 60, 0.65);
+}
+
+#inventory-button {
+  position: absolute;
+  right: max(28px, env(safe-area-inset-right));
+  bottom: max(128px, calc(env(safe-area-inset-bottom) + 96px));
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: rgba(90, 70, 150, 0.45);
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#inventory-button:active {
+  background: rgba(110, 90, 180, 0.7);
+}
+
+/* 2x2 thumb cluster for the Q/W/E/R ability row, to the left of ATK/INV */
+#ability-q-button,
+#ability-w-button,
+#ability-e-button,
+#ability-r-button {
+  position: absolute;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#ability-w-button,
+#ability-r-button {
+  right: max(100px, calc(env(safe-area-inset-right) + 72px));
+}
+
+#ability-q-button,
+#ability-e-button {
+  right: max(158px, calc(env(safe-area-inset-right) + 130px));
+}
+
+#ability-q-button,
+#ability-w-button {
+  bottom: max(144px, calc(env(safe-area-inset-bottom) + 112px));
+}
+
+#ability-e-button,
+#ability-r-button {
+  bottom: max(84px, calc(env(safe-area-inset-bottom) + 52px));
+}
+
+#ability-q-button {
+  background: rgba(100, 180, 255, 0.4);
+}
+
+#ability-w-button {
+  background: rgba(140, 255, 170, 0.4);
+}
+
+#ability-e-button {
+  background: rgba(255, 150, 60, 0.4);
+}
+
+#ability-r-button {
+  background: rgba(200, 100, 255, 0.4);
+}
+
+#ability-q-button:active,
+#ability-w-button:active,
+#ability-e-button:active,
+#ability-r-button:active {
+  filter: brightness(1.4);
+}

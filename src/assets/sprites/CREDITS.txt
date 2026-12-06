@@ -1,0 +1,391 @@
+Art assets used in this project:
+
+- "16x16 DungeonTileset II" by 0x72 - https://0x72.itch.io/dungeontileset-ii
+  CC0 (public domain), no attribution required. v1.7.
+  - floor_1.png -> floor.png, path.png
+  - floor_2.png -> floor-b.png
+  - floor_3.png -> floor-c.png
+  - floor_5.png -> floor-d.png
+  - wall_mid.png -> wall.png (also doubles as the autotiled wall set's "mid" body-row piece,
+    see Milestone 2 section below - wall-b.png/wall-c.png, two byte-identical duplicate copies
+    of this same frame used for Milestone 2's predecessor fake-variant hack, were removed
+    outright once real autotiling replaced that hack)
+  - wall_top_left.png, wall_top_mid.png, wall_top_right.png -> wall_top_left.png,
+    wall_top_mid.png, wall_top_right.png (autotiled wall cap/"front face" row)
+  - wall_left.png, wall_right.png -> wall_left.png, wall_right.png (autotiled wall body-row
+    variants, alongside wall_mid.png/wall.png above)
+  - wall_edge_left.png, wall_edge_right.png, wall_edge_mid_left.png, wall_edge_mid_right.png ->
+    same filenames (autotiled wall side-column pieces)
+  - wall_edge_top_left.png, wall_edge_top_right.png, wall_edge_bottom_left.png,
+    wall_edge_bottom_right.png -> same filenames (autotiled wall convex-corner pieces)
+  - wall_edge_tshape_left.png, wall_edge_tshape_right.png, wall_edge_tshape_bottom_left.png,
+    wall_edge_tshape_bottom_right.png -> same filenames (autotiled wall T-junction/concave-
+    corner pieces)
+  - wall_outer_front_left.png, wall_outer_front_right.png, wall_outer_mid_left.png,
+    wall_outer_mid_right.png, wall_outer_top_left.png, wall_outer_top_right.png -> same
+    filenames (autotiled map-outer-boundary pieces)
+  - crate.png -> crate.png
+  - chest_full_open_anim_f0.png -> chest-closed.png
+  - chest_full_open_anim_f2.png -> chest-open.png
+  - flask_red.png -> potion.png
+  - weapon_knife.png -> dagger.png
+  - weapon_regular_sword.png -> sword-iron.png
+  - weapon_red_gem_sword.png -> sword-ruby.png
+  - knight_m_idle_anim_f0.png -> hero.png (player)
+  - wogol_idle_anim_f0.png -> slime.png (enemy)
+  - goblin_idle_anim_f0.png -> goblin.png (enemy)
+  - imp_idle_anim_f0.png -> demon.png (enemy)
+  - skelet_idle_anim_f0.png -> bat.png (enemy)
+  - orc_warrior_idle_anim_f0.png -> spider.png (enemy)
+  - necromancer_anim_f0.png -> ghost.png (enemy)
+  - orc_shaman_idle_anim_f0.png -> wizard.png (enemy)
+  - ogre_idle_anim_f0.png -> knight.png (enemy, elite)
+  - floor_stairs.png -> stairs.png (descend-to-next-depth marker)
+  - coin_anim_f0.png -> materials-pouch.png (materials/currency icon)
+  - wizzard_m_idle_anim_f0.png -> hero-mage.png (Mage class)
+  - elf_m_idle_anim_f0.png -> hero-archer.png (Archer class)
+  - weapon_green_magic_staff.png -> staff.png (Mage weapon icon)
+  - weapon_bow.png -> bow.png (Archer weapon icon)
+  - weapon_arrow.png -> arrow.png (Archer projectile sprite)
+
+License text: http://creativecommons.org/publicdomain/zero/1.0/
+
+(Previously used Kenney "Tiny Dungeon" - fully replaced this pass for higher art fidelity;
+no tiles from that pack remain in src/assets/sprites/.)
+
+---
+
+Milestone 1 ("Animation & Combat Juice") - animated frame sequences, same pack/license as above (0x72
+DungeonTilesetII v1.7, CC0). Source frames extracted at src/assets/sprites_src/dungeontileset2_frames/;
+the 87 frames actually used in-game (all idle/run/hit sequences listed below) have since been copied
+into src/assets/sprites/anim/ and wired up via src/core/Animation.ts (loaded with Vite's
+import.meta.glob instead of one import per frame).
+
+Visual QC performed 2026-12-06: built two zoomed (8x nearest-neighbor) labeled contact-sheet montages
+covering every idle/run/hit frame below, laid out with each character's idle row directly above its run
+row for frame-to-frame walk-cycle inspection:
+  - players_contactsheet.png (knight_m, wizzard_m, elf_m - idle/run/hit rows)
+  - enemies_contactsheet.png (all 8 enemy types - idle/run rows)
+Both montages were visually inspected (not judged from thumbnails or memory). Result: PASS, no issues
+found. Confirmed via MD5 that frame f0 of every idle_anim sequence below is byte-identical to the
+single-frame PNG already in use in src/assets/sprites/ (hero.png, hero-mage.png, hero-archer.png,
+goblin.png, demon.png, bat.png, spider.png, wizard.png, knight.png, slime.png, ghost.png) - these are
+literally the same source files, so palette/resolution/style continuity with the one-art-style rule is
+guaranteed, not just eyeballed. No corrupted, mismatched, or off-by-one frames found anywhere. (Two
+intentional exact-duplicate frames exist - goblin_idle_anim_f3 == f1, and imp_idle_anim_f3 == f1 - this
+is a standard ping-pong "breathe" idle loop (f0-f1-f2-f1) baked into the source pack, not an extraction
+defect; every other frame listed below is pixel-unique.)
+
+Frame pixel dimensions (consistent within each character across all its frames; varies by character by
+design - the pack draws small/medium/large creatures at different canvas heights):
+  - knight_m, wizzard_m, elf_m (player classes): 16x28
+  - goblin, imp, skelet: 16x16
+  - orc_warrior, orc_shaman, wogol, necromancer: 16x23
+  - ogre (elite enemy): 32x36
+
+Anchor/pivot consistency (checked via per-frame opaque-pixel bounding box, not eyeballing): every
+character is horizontally centered to within 1px across all of its frames - no left/right jitter.
+Vertically, idle frames and most run frames sit flush with the bottom edge of the canvas (feet-anchored);
+a few mid-stride run frames lift 1-4px off the bottom edge and the single hit frame lifts 3-5px - this is
+the pack's own intentional walk-cycle bounce / hit-recoil animation baked into the frame content, not
+misalignment. Conclusion for engine-programmer: all frames of a given character can be drawn at the exact
+same destination x/y with zero per-frame offset correction - the vertical bob is already "free" animation
+juice encoded in the art, don't fight it with extra offset math.
+
+Known content gaps in this pack (confirmed by filesystem, not just assumed):
+  - No death animation exists for any player class or enemy type.
+  - No attack animation exists for any player class or enemy type.
+  - Only a single hit_anim_f0 frame exists per player class (no multi-frame hit/flinch) - and no hit
+    frame exists for any enemy type at all.
+  - necromancer has no separate idle_anim/run_anim split - only one shared 4-frame cycle named
+    necromancer_anim_f0-f3 (the pack's necromancer hovers rather than walks). Use this single cycle for
+    both idle and "moving" states, or treat it as idle-only; do not expect a run_anim variant to appear.
+
+Frame file -> in-game character/sprite-key mapping (all paths relative to
+src/assets/sprites_src/dungeontileset2_frames/):
+
+Player classes:
+  - knight_m (Paladin, hero.png):
+      idle: knight_m_idle_anim_f0.png .. f3.png
+      run:  knight_m_run_anim_f0.png .. f3.png
+      hit:  knight_m_hit_anim_f0.png (single frame only)
+  - wizzard_m (Mage, hero-mage.png):
+      idle: wizzard_m_idle_anim_f0.png .. f3.png
+      run:  wizzard_m_run_anim_f0.png .. f3.png
+      hit:  wizzard_m_hit_anim_f0.png (single frame only)
+  - elf_m (Archer, hero-archer.png):
+      idle: elf_m_idle_anim_f0.png .. f3.png
+      run:  elf_m_run_anim_f0.png .. f3.png
+      hit:  elf_m_hit_anim_f0.png (single frame only)
+
+Enemies:
+  - goblin (goblin.png): idle goblin_idle_anim_f0..f3.png, run goblin_run_anim_f0..f3.png
+  - imp (demon.png): idle imp_idle_anim_f0..f3.png, run imp_run_anim_f0..f3.png
+  - skelet (bat.png): idle skelet_idle_anim_f0..f3.png, run skelet_run_anim_f0..f3.png
+  - orc_warrior (spider.png): idle orc_warrior_idle_anim_f0..f3.png, run orc_warrior_run_anim_f0..f3.png
+  - orc_shaman (wizard.png): idle orc_shaman_idle_anim_f0..f3.png, run orc_shaman_run_anim_f0..f3.png
+  - ogre (knight.png, elite): idle ogre_idle_anim_f0..f3.png, run ogre_run_anim_f0..f3.png
+  - wogol (slime.png): idle wogol_idle_anim_f0..f3.png, run wogol_run_anim_f0..f3.png
+  - necromancer (ghost.png): necromancer_anim_f0..f3.png (shared idle+run cycle, see gap note above)
+
+License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
+
+---
+
+Milestone 2 ("Autotiled Walls") - art verification pass only, same pack/license as above (0x72
+DungeonTilesetII v1.7, CC0). Goal: replace the single repeated wall_mid sprite everywhere with proper
+autotiled walls (top-cap + body + corners + T-junctions + outer-boundary pieces), using frames that
+already exist in src/assets/sprites_src/dungeontileset2_frames/ but are NOT YET copied into
+src/assets/sprites/ or wired into Sprites.ts - that copy/wiring step is engine-programmer's, not done here.
+
+Visual QC performed 2026-12-06: built two zoomed (20x and 32x nearest-neighbor) labeled contact-sheet
+montages of all 24 wall-related frames, grouped by category (top-cap row, body row, edge corners, edge
+side/mid pieces, T-junction pieces, outer-boundary pieces), plus a per-pixel bounding-box/edge-touch
+analysis (opaque-content bounding box and which of the 4 tile edges it touches) for every frame to
+confirm structural footprint rather than guessing from the thumbnail. Montages saved at:
+  - C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\wallcheck\wall_contactsheet.png
+  - C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\wallcheck\wall_edges_closeup.png
+(scratch location, not committed to the repo - same as the Milestone 1 montages, which were likewise
+never checked in, only documented here).
+
+Result: PASS on resolution/palette/style. All 24 frames confirmed 16x16px (verified via
+System.Drawing Image.Width/Height, not assumed), same brown/tan stone palette and flat top-down pixel-art
+render technique already in use via wall_mid.png/wall.png - no clash with the one-art-style rule, since
+it is literally the same source sheet.
+
+Wall frame inventory (all relative to src/assets/sprites_src/dungeontileset2_frames/, none yet copied
+into src/assets/sprites/):
+  Top-cap row:        wall_top_left.png, wall_top_mid.png, wall_top_right.png
+  Body row:            wall_left.png, wall_mid.png (already in use as wall.png/wall-b.png/wall-c.png),
+                       wall_right.png
+  Edge/corner pieces:  wall_edge_top_left.png, wall_edge_top_right.png, wall_edge_bottom_left.png,
+                       wall_edge_bottom_right.png, wall_edge_left.png, wall_edge_right.png,
+                       wall_edge_mid_left.png, wall_edge_mid_right.png
+  T-junction pieces:   wall_edge_tshape_left.png, wall_edge_tshape_right.png,
+                       wall_edge_tshape_bottom_left.png, wall_edge_tshape_bottom_right.png
+  Outer-boundary:      wall_outer_front_left.png, wall_outer_front_right.png, wall_outer_mid_left.png,
+                       wall_outer_mid_right.png, wall_outer_top_left.png, wall_outer_top_right.png
+
+Neighbor-configuration-to-sprite mapping worked out from the montages + per-frame opaque bounding-box
+analysis (confidence level noted per group - see full report to engine-programmer for the underlying
+pixel evidence):
+
+HIGH CONFIDENCE (footprint-confirmed, not just eyeballed):
+  - Straight horizontal (north-facing) wall run: draw wall_top_left/mid/right in the tilemap row directly
+    ABOVE the wall's floor-facing row (the decorative "cap"), and wall_left/mid/right in the row where the
+    wall actually borders the floor (the "body"). Within each row the three named variants are confirmed
+    BYTE-FOR-BYTE-IDENTICAL-FOOTPRINT cosmetic re-skins (same opaque bounding box/edge-touch pattern for
+    all 3) - NOT positional end-caps - use interchangeably for texture variety along a run, same role as
+    the existing floor_1/floor_2/floor_3/floor_5 variants.
+  - Straight vertical (east/west side) wall run, detailed variant: wall_edge_left / wall_edge_right -
+    fully opaque 16x16, no transparency, usable for west or east perimeter wall columns.
+  - Straight vertical wall run, plain variant: wall_edge_mid_left (opaque only in the tile's left quarter,
+    floor shows through the rest of the tile - wall on the west side of the tile) / wall_edge_mid_right
+    (mirror, opaque in the right quarter, wall on the east side).
+  - Outer map-boundary vertical column (west edge of the whole level): wall_outer_top_left (small corner
+    nub, used where this column meets the very top row), wall_outer_front_left (detailed repeating body),
+    wall_outer_mid_left (plain repeating body) - confirmed all three keep their solid content on the
+    tile's RIGHT portion (floor side), transparent toward the outside-the-map side.
+  - Outer map-boundary vertical column (east edge of the whole level): wall_outer_top_right /
+    wall_outer_front_right / wall_outer_mid_right - mirror of the above, solid content on the tile's LEFT
+    portion.
+  - GAP: the outer-boundary family only covers north-top-corner + west + east columns. There is no
+    south-facing outer-boundary cap/corner piece in this frame set - confirm with engine-programmer
+    whether the room generator even needs one (a south wall viewed top-down from in front of it may not
+    need a distinct cap the way a north wall does), and if it does, this pack does not supply it.
+
+MEDIUM CONFIDENCE (visually consistent with the described role, but exact rotation/left-right assignment
+could not be independently re-derived from the bounding-box data alone since several of these touch all
+4 tile edges regardless of orientation - flagging rather than guessing with false confidence):
+  - wall_edge_bottom_left / wall_edge_bottom_right: an L-shaped piece (vertical stub + horizontal foot)
+    read as the convex-corner transition tile where a vertical side-wall run turns into a horizontal
+    top-cap run (e.g. a room's NW or SW corner). Likely _left = vertical wall on the west side turning to
+    run east, _right = mirror, but this should be visually confirmed in-engine (compose one actual corner
+    and look for seams) before committing to the bitmask logic.
+  - wall_edge_tshape_left / _right / _bottom_left / _bottom_right: all fully opaque with an internal dark
+    "notch" marking where a third wall run branches off a straight run, consistent with a T-junction role,
+    but which of the 4 named variants maps to which of the 4 possible T-junction rotations was not fully
+    disambiguated from the still frames alone.
+  - wall_edge_top_left / wall_edge_top_right (small asymmetric corner nub on the cap row) and the
+    wall_outer_top_left/right corner nubs: orientation read from the visual asymmetry, not re-derived
+    independently - confirm in-engine.
+  - OPEN QUESTION, not guessed: no tile set was identified that is unambiguously a concave (inner) room
+    corner distinct from the T-junction pieces above - the T-junction pieces may double for inner corners,
+    or inner corners may not be cleanly supported by this frame set. Engine-programmer should verify by
+    composing a test shape in-engine before relying on this for level generation, rather than trust this
+    write-up's guess.
+
+Recommendation for engine-programmer: for the MEDIUM-confidence and OPEN-QUESTION items above, compose a
+small test room directly in the running game canvas (3x scale, imageSmoothingEnabled=false, same as
+production) and visually check for seams before finalizing the autotile bitmask - cheaper and more
+reliable than further static image analysis.
+
+License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
+
+---
+
+Milestone 2 implementation (engine-programmer, 2026-12-06): the 23 frames above are now copied into
+src/assets/sprites/ (flat, matching source names) and wired up in src/core/Sprites.ts's `WallTiles` export,
+loaded via Vite's import.meta.glob (same pattern as src/core/Animation.ts) instead of one import per frame.
+The neighbor-to-sprite mapping lives in src/world/TileMap.ts's `wallSprites()`.
+
+Before finalizing, every MEDIUM-confidence/OPEN-QUESTION piece above was checked exactly as recommended:
+composed in an actual canvas at 3x scale with imageSmoothingEnabled=false (a standalone harness using the
+real sprite files, then cross-checked against the live running game via a headless-Chrome screenshot of
+real gameplay), not re-guessed from static images alone. Resolutions:
+  - wall_edge_top_left/top_right, wall_edge_bottom_left/bottom_right: confirmed as the 4 convex outer-
+    corner pieces (one per room corner), selected via a diagonal-neighbor check (the literal corner wall
+    tile has no orthogonal floor neighbor, only a diagonal one). top_left/top_right pair with the diagonal
+    being SE/SW (the room's two "upper" corners), bottom_left/bottom_right pair with NE/NW (the two
+    "lower" corners) - matches the naming intuition in the mapping above. All 4 are partially transparent
+    (solid only in a stub + a bottom/full-width band) and are always layered over an opaque wall-body
+    backdrop, never drawn alone - confirmed necessary by screenshotting a tile with a transparent area
+    drawn with no backdrop underneath, which showed a hard gap to the canvas background.
+  - wall_edge_tshape_left/right/bottom_left/bottom_right: used for both true T-junctions (a corridor
+    punching into a straight wall run) and concave/inner room corners (L-shape and Plus-shape bends) - no
+    distinct concave-corner piece exists in this pack, confirmed by elimination, not guessed. Important
+    correction vs. the note above: tshape_left and tshape_right ARE fully opaque as described, but
+    tshape_bottom_left/bottom_right are NOT - a per-pixel alpha dump showed they share the same partial
+    stub+band transparency as edge_bottom_left/right. An in-engine screenshot of real procedurally-
+    generated gameplay initially showed hard black gaps at these exact spots (corridor-into-wall
+    junctions); re-dumping their alpha channel caught the mistake, and all 4 T-junction pieces now also
+    layer over the opaque backdrop like every other overlay. Exact rotation/left-right assignment among
+    the 4 for a given junction orientation is a best-effort cosmetic pick (no seam/transparency risk either
+    way, confirmed) - flag back if a specific orientation reads as visually wrong during a playtest.
+  - wall_outer_top_left/top_right (map corner nubs): confirmed correct as described, no corrections needed.
+  - South-facing outer-boundary gap: confirmed real (no such piece exists) - the map's southern edge and
+    any wall tile whose only open orthogonal neighbor is to its north falls back to the plain body-row
+    texture, same as a generic interior wall; this was an explicit, accepted non-goal, not an oversight.
+
+License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
+
+---
+
+Milestone 3 ("Level Dressing & Hazards") - art verification pass only, same pack/license as above (0x72
+DungeonTilesetII v1.7, CC0). Covers columns (freestanding + wall-mounted), wall banners, a fountain
+set-piece (top/mid/basin), floor-spike traps, and a skull floor decal. All frames already existed in
+src/assets/sprites_src/dungeontileset2_frames/ (sourced during the original pack extraction) but were
+NOT YET copied into src/assets/sprites/ or wired into Sprites.ts as of this pass - that copy/wiring step
+is engine-programmer's next, together with the DungeonGenerator/TileMap placement logic specified in
+docs/milestone-level-dressing.md. No TypeScript was touched in this pass.
+
+Visual QC performed 2026-12-06: built a zoomed (8x nearest-neighbor) labeled contact-sheet montage
+covering every frame below, grouped by prop type, plus targeted closeup/assembly renders for the two
+items that needed deeper scrutiny (column vs column_wall side-by-side at 16x, a per-frame pixel/bounding-
+box scan of the 4 floor-spike frames, and literal 3-tile vertical-stack composites of the fountain top+
+mid+basin pieces at 12x). All dimensions below were read via System.Drawing Image.Width/Height, not
+assumed. Montages saved at (scratch location, not committed to the repo, same convention as Milestones
+1-2):
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\leveldressing_contactsheet.png
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\columns_closeup.png
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\spike_single_strip.png
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\fountain_stack_test.png
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\fountain_stack_notop_test.png
+  C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\leveldressing\fountain_tops_test.png
+
+Result: PASS on resolution/palette/style for every frame below - same brown/tan stone wall palette and
+flat top-down pixel-art render technique already in use (literally the same source sheet as every prior
+milestone), no clash with the one-art-style rule. Two items needed a flag (see below): column/column_wall
+are NOT single-tile sprites, and the floor-spike cycle does not read exactly as the design spec assumed.
+
+Frame inventory (all relative to src/assets/sprites_src/dungeontileset2_frames/, none yet copied into
+src/assets/sprites/):
+
+COLUMNS - column.png, column_wall.png
+  Both are **16x48px, i.e. 3 tiles tall**, not 16x16 as a single-tile prop might be assumed to be -
+  flagging explicitly since the task description's phrasing ("freestanding solid obstacle" / "wall-mounted
+  cosmetic variant") could be read as a single-tile sprite. Confirmed via closeup side-by-side render:
+    - column.png: the pillar art only, transparent background (with a soft baked-in drop-shadow blob at
+      the base, same convention presumably used by crate.png), meant to be drawn bottom-anchored on its
+      occupying tile the same way tall character sprites already are in this codebase (e.g. knight_m at
+      16x28, ogre at 32x36) - "draw at the tile's x/y with zero per-frame offset, let it extend upward
+      visually" per the Milestone 1 anchor-consistency finding. The game-design doc's "new tile type,
+      TILE.COLUMN, needs no new collision code" is still correct (collision is 1 tile, only the visual
+      footprint is taller) but engine-programmer should know up front this needs the tall-sprite draw path,
+      not the flat 1:1 tile blit used for banners/skull/fountain pieces.
+    - column_wall.png: same pillar art, but with an additional wall-body stone backdrop baked in behind
+      and below it (visible brown wall texture with the same vertical mortar-seam pattern as wall_left.png/
+      wall_right.png, extending the full 48px height) - this is NOT the same pixels as column.png with a
+      background added for preview purposes, it is a distinct wall-integrated asset meant to replace a
+      vertical run of wall tiles (cap row + 2 body rows), not to float over an existing wall render. Confirm
+      in-engine during implementation that it replaces rather than overlays the wall cap/body sprites at
+      that column, or a double-draw will show two stone textures on top of each other.
+
+WALL BANNERS - wall_banner_blue.png, wall_banner_red.png, wall_banner_green.png, wall_banner_yellow.png
+  All 16x16. Hanging cloth banner over the same wall-cap stone backdrop family as wall_top_*.png - palette
+  match confirmed, purely cosmetic, no issues. ("Yellow" renders closer to amber/orange than a pure lemon
+  yellow, but that's the pack's own naming - no mechanical meaning per the spec, not worth re-flagging.)
+
+FOUNTAIN SET - wall_fountain_top_1/2/3.png, wall_fountain_mid_{blue,red}_anim_f0/1/2.png,
+wall_fountain_basin_{blue,red}_anim_f0/1/2.png
+  All 16x16 (NOT taller than a standard tile, despite the task's flagged concern that a vertical assembly
+  piece might be - each piece is a normal single-tile overlay, the "tall" look only emerges from stacking
+  3 of them vertically across 3 separate tiles, exactly as Part 3 of the design spec describes).
+  Color-pairing rule (confirmed, do not mix): a fountain instance must use wall_fountain_mid_blue_anim_fN
+  only with wall_fountain_basin_blue_anim_fN, and wall_fountain_mid_red_anim_fN only with
+  wall_fountain_basin_red_anim_fN - never pair a blue mid with a red basin or vice versa. wall_fountain_top_*
+  is color-neutral (plain stone, no water color in it) and pairs fine with either color - confirmed below.
+  Vertical-stack assembly check (the main risk called out in the task): composited literal 3-tile-tall
+  renders of top + mid + basin for both colors (and a 2-tile mid+basin-only variant, since top is optional
+  per spec). Result: CONFIRMED COHERENT, not three disconnected tiles - the wall's brown stone texture
+  flows continuously from the top cap into the mid tile with no seam, and the water/lava color column
+  (teal-blue for the blue set, orange-red for the red set) visually continues unbroken from the mid tile's
+  spout down into the basin tile's pool, reading as one object immediately, not a guess from stills - this
+  was an actual assembled composite, not three isolated thumbnails. All 3 top variants (top_1 plain ledge,
+  top_2 single-notch, top_3 small crenellations) were each tested against the mid piece and all 3 align
+  seamlessly with no gap/clash - any of the 3 is safe to use; recommend top_1 (plainest) as the default
+  pick since the spec marks the top piece as optional polish and top_1 is the least visually busy.
+  The mid-f0/f1/f2 frames show increasing water/lava flow (a 3-step animated trickle), consistent with
+  "reuse AnimationClip's existing default frame timing" per the spec - no issue.
+
+FLOOR SPIKES - floor_spikes_anim_f0.png, f1.png, f2.png, f3.png
+  All 16x16. FLAGGING A CORRECTION to the design spec's framing, found via per-pixel scan (counted white
+  "spike" pixels and their topmost row per frame, then visually confirmed with a 32x zoomed single-spike
+  crop) rather than eyeballing the thumbnail:
+    - f0: 0 spike-colored pixels at all - fully flat/retracted, confirmed safe.
+    - f1: a tiny white nub (4px) appears, first visible row deep in the socket (row 5 of 16) - reads as a
+      subtle "something is starting to rise" tell, consistent with the spec's framing of f1 as a warning.
+    - f2: spike is clearly risen, more white+teal pixels, first visible row higher up (row 3) - reads as
+      armed/dangerous, consistent with spec.
+    - f3: spike is the TALLEST/MOST EXTENDED frame of the whole cycle (16 white + 16 teal pixels, first
+      visible row even higher than f2, row 2) - NOT a partial retraction as the spec assumed ("f3
+      Retracting ... tail safety margin"). The frame sequence is a smooth MONOTONIC rise across all 4
+      frames (f0 flat -> f1 tiny tip -> f2 medium -> f3 max height), with no frame showing the spike
+      partway back down. There is no visual evidence of a gradual retract anywhere in this 4-frame set -
+      the loop most likely resets hard from f3 back to f0 (instant retraction), not a mirrored rise/fall.
+    - Practical impact on the spec's gameplay design: the safe/armed split (f0+f1 = safe, f2+f3 = armed,
+      0.8s/0.8s) still holds up fine visually - f2 and f3 are both clearly "spike is up and dangerous,"
+      just f3 reads as "more armed" rather than "armed but tapering off." No change needed to the
+      damage/timing logic, just don't caption f3 as "retracting" in any in-game tooltip or dev comment -
+      say "fully extended" instead, since that's what the pixels actually show. Flagging per the task's
+      explicit ask rather than silently going along with the spec's frame-by-frame narrative.
+
+SKULL DECAL - skull.png
+  16x16, small skull-and-crossbone-style decal anchored in the lower portion of its tile canvas (already
+  drawn small/low within the 16x16 canvas, consistent with Part 5's "anchor low, ~60% size" ask), same
+  stone-floor-adjacent palette, no issues.
+
+License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
+
+---
+
+Milestone 3 implementation (engine-programmer, 2026-12-06): all 27 frames above are now copied into
+src/assets/sprites/ (flat, matching source names) and wired up in src/core/Sprites.ts - banners/fountain
+pieces fold into the existing `WallTiles` export (they already share the "wall_" filename prefix, so no
+glob-pattern change was needed), column/column_wall/skull/floor-spike frames get a new `PropTiles` export
+via a second import.meta.glob call (these don't share that prefix).
+
+Per the pixel-artist's two corrections above: column/column_wall are drawn with the same bottom-anchored
+tall-sprite technique already used for knight_m/ogre (16x48 native, 3x scale, bottom edge flush with the
+tile's bottom edge); column_wall replaces rather than overlays the normal autotiled wall render at its
+tile (TileMap.ts's renderTileAt checks for it before falling through to the normal wallSprites() draw).
+Floor-spike trap logic (src/entities/Trap.ts) treats f0+f1 as safe and f2+f3 as armed, and never describes
+f3 as "retracting" in code/comments, matching the corrected frame-by-frame read.
+
+New TILE.COLUMN tile type, column/fountain/trap placement loops, and room-entrance detection added to
+src/world/DungeonGenerator.ts; wall-dressing (banner/column_wall shared roll), fountain mid/top/basin
+overlay rendering, and skull decal rendering added to src/world/TileMap.ts; a code-driven torch-flicker
+glow effect added to src/scenes/GameplayScene.ts (no new art, per Part 6). Two decisions were built per
+the user's explicit override of the design doc's first-choice recommendation: fountains grant a one-time
+full heal per floor visit (not a continuous heal-aura), and floor-spike traps are placed in room interiors
+in addition to corridors (not corridor-only).

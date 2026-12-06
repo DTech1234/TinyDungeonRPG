@@ -1,0 +1,53 @@
+import './style.css';
+import { Game } from './core/Game';
+import { MenuScene } from './scenes/MenuScene';
+import { spritesReady } from './core/Sprites';
+import { animationFramesReady } from './core/Animation';
+import { SFX } from './core/Audio';
+
+// Browsers block audio until a real user gesture - unlock on the first one, whichever comes first.
+const unlockAudio = () => SFX.unlock();
+window.addEventListener('keydown', unlockAudio, { once: true });
+window.addEventListener('pointerdown', unlockAudio, { once: true });
+
+const canvasEl = document.getElementById('game-canvas') as HTMLCanvasElement | null;
+if (!canvasEl) throw new Error('Could not find #game-canvas in the page.');
+const canvas: HTMLCanvasElement = canvasEl;
+
+const game = new Game(canvas);
+game.ctx.imageSmoothingEnabled = false;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  game.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  game.ctx.imageSmoothingEnabled = false;
+}
+
+window.addEventListener('resize', resize);
+resize();
+
+game.ctx.fillStyle = '#0d0a14';
+game.ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+
+Promise.all([spritesReady(), animationFramesReady()]).then(() => {
+  game.scenes.change(new MenuScene(game));
+
+  let lastTime = performance.now();
+  function loop(now: number) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    game.scenes.update(dt);
+    game.scenes.render(game.ctx);
+    game.input.endFrame();
+
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+});

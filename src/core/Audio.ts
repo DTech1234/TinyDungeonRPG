@@ -1,0 +1,150 @@
+/**
+ * All sound is synthesized at runtime with the Web Audio API - no audio files to fetch,
+ * so it works offline on first load (matches the PWA offline-first guardrail) and needs
+ * no external asset sourcing/licensing. Must be unlocked from a real user gesture
+ * (browsers block audio autoplay) - call unlock() from a keydown/pointerdown handler.
+ */
+class AudioManager {
+  private ctx: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private ambienceStarted = false;
+
+  private ensure(): { ctx: AudioContext; master: GainNode; noise: AudioBuffer } {
+    if (!this.ctx) {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.5;
+      this.master.connect(this.ctx.destination);
+      this.noiseBuffer = this.makeNoiseBuffer(this.ctx);
+    }
+    return { ctx: this.ctx, master: this.master!, noise: this.noiseBuffer! };
+  }
+
+  private makeNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    return buffer;
+  }
+
+  unlock() {
+    const { ctx } = this.ensure();
+    if (ctx.state === 'suspended') ctx.resume();
+    this.startAmbience();
+  }
+
+  private noiseBurst(duration: number, filterFreq: number, gainPeak: number, filterType: BiquadFilterType = 'lowpass', q = 1) {
+    const { ctx, master, noise } = this.ensure();
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.value = filterFreq;
+    filter.Q.value = q;
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(gainPeak, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
+    src.start(now);
+    src.stop(now + duration);
+  }
+
+  private tone(freq: number, duration: number, type: OscillatorType, gainPeak: number, glideTo?: number) {
+    const { ctx, master } = this.ensure();
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    const now = ctx.currentTime;
+    osc.frequency.setValueAtTime(freq, now);
+    if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, now + duration);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(gainPeak, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(now);
+    osc.stop(now + duration);
+  }
+
+  swing() {
+    this.noiseBurst(0.08, 3500, 0.22, 'highpass', 0.7);
+  }
+
+  hit(isCrit = false) {
+    this.noiseBurst(isCrit ? 0.18 : 0.12, isCrit ? 900 : 500, isCrit ? 0.55 : 0.38, 'lowpass');
+    this.tone(isCrit ? 180 : 120, isCrit ? 0.16 : 0.1, 'triangle', isCrit ? 0.3 : 0.16, isCrit ? 60 : 50);
+  }
+
+  enemyDeath() {
+    this.tone(220, 0.35, 'sawtooth', 0.2, 50);
+    this.noiseBurst(0.3, 1200, 0.22, 'lowpass');
+  }
+
+  playerHurt() {
+    this.noiseBurst(0.15, 1800, 0.32, 'bandpass', 2);
+    this.tone(90, 0.18, 'square', 0.18, 60);
+  }
+
+  levelUp() {
+    const notes = [392, 494, 587, 784];
+    notes.forEach((f, i) => setTimeout(() => this.tone(f, 0.3, 'triangle', 0.22), i * 90));
+  }
+
+  pickup() {
+    this.tone(880, 0.08, 'sine', 0.22, 1200);
+    setTimeout(() => this.tone(1320, 0.1, 'sine', 0.18), 60);
+  }
+
+  chestOpen() {
+    this.noiseBurst(0.4, 700, 0.18, 'bandpass', 3);
+    this.tone(150, 0.4, 'sawtooth', 0.14, 300);
+  }
+
+  dash() {
+    this.noiseBurst(0.22, 2200, 0.28, 'highpass', 0.6);
+  }
+
+  /** Descending to the next depth - a slow downward tone sweep, distinct from level-up's upward chime. */
+  descendFloor() {
+    this.tone(500, 0.5, 'sine', 0.22, 110);
+    this.tone(250, 0.5, 'triangle', 0.16, 60);
+  }
+
+  block() {
+    this.tone(500, 0.12, 'square', 0.18, 250);
+    this.noiseBurst(0.08, 2500, 0.18, 'highpass');
+  }
+
+  /** Quiet, ever-present low drone so the dungeon doesn't feel like dead silence. */
+  private startAmbience() {
+    if (this.ambienceStarted) return;
+    this.ambienceStarted = true;
+    const { ctx, master } = this.ensure();
+
+    const droneGain = ctx.createGain();
+    droneGain.gain.value = 0.05;
+    droneGain.connect(master);
+
+    for (const freq of [55, 58.5]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.connect(droneGain);
+      osc.start();
+    }
+
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.08;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.03;
+    lfo.connect(lfoGain);
+    lfoGain.connect(droneGain.gain);
+    lfo.start();
+  }
+}
+
+export const SFX = new AudioManager();
