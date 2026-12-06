@@ -22,7 +22,7 @@ import {
   MYTHIC_MIN_DEPTH,
 } from '../world/Loot';
 import type { Rarity } from '../core/UiPanel';
-import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot } from './Equipment';
+import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot, type ItemMark } from './Equipment';
 import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef } from './Classes';
 import { PLAYER_ANIM } from '../core/Animation';
 import { itemIcon, skillIcon } from '../core/Icons';
@@ -83,7 +83,15 @@ export interface InventoryItem {
   crafts: number;
   undo?: ItemSnapshot;
   iconSeed?: number;
+  mark?: ItemMark;
+  isNew?: boolean;
 }
+
+/** Highest rarity the loot filter hides ('off' hides nothing); legendary and mythic are never hidden. */
+export type LootFilter = 'off' | 'common' | 'magic' | 'rare';
+export const LOOT_FILTER_ORDER: LootFilter[] = ['off', 'common', 'magic', 'rare'];
+/** Equipped items don't count toward this. */
+export const BAG_LIMIT = 40;
 
 export type CraftAction = 'reroll' | 'rerollProc' | 'reforge' | 'ascend' | 'deepen';
 export interface MaterialCost {
@@ -139,6 +147,24 @@ export class Player extends Entity {
   /** Crafting currency, earned only by salvaging unwanted items - every drop is worth
    * something, even a plain common one that'll never get equipped. */
   materials = { scrap: 0, essence: 0, core: 0 };
+
+  /** Session-only (no persistence yet). Filtered drops are hidden on the ground and auto-salvaged on walk-over. */
+  lootFilter: LootFilter = 'off';
+
+  /** Unequipped weapons + armor. Pickups are blocked at BAG_LIMIT, but a bag already over it keeps everything. */
+  get bagCount(): number {
+    return this.inventory.filter((i) => i.id !== this.equippedItemId).length + this.armorItems.length;
+  }
+
+  get bagFull(): boolean {
+    return this.bagCount >= BAG_LIMIT;
+  }
+
+  isLootHidden(rarity: Rarity): boolean {
+    if (this.lootFilter === 'off') return false;
+    const order: Rarity[] = ['common', 'magic', 'rare'];
+    return order.indexOf(rarity) !== -1 && order.indexOf(rarity) <= order.indexOf(this.lootFilter);
+  }
 
   talentPoints = 0;
   talentRanks: Record<TalentBranch, number> = { offense: 0, defense: 0, utility: 0 };
@@ -902,7 +928,7 @@ export class Player extends Entity {
     depth = 1,
     iconSeed?: number,
   ) {
-    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed });
+    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed, isNew: true });
   }
 
   /** Adds a found armor piece to the bag - it does NOT auto-equip. */
@@ -916,11 +942,28 @@ export class Player extends Entity {
     depth = 1,
     iconSeed?: number,
   ) {
-    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed });
+    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed, isNew: true });
   }
 
   equip(itemId: string) {
     if (this.inventory.some((i) => i.id === itemId)) this.equippedItemId = itemId;
+  }
+
+  /** Falls back to the starter dagger; returns false when that is what's already held. */
+  unequipWeapon(): boolean {
+    if (this.equippedItemId === 'starter-dagger') return false;
+    this.equippedItemId = 'starter-dagger';
+    return true;
+  }
+
+  /** Moves an equipped armor piece back into the bag; refused while the bag is full. */
+  unequipArmor(slot: ArmorSlot): 'ok' | 'full' | 'empty' {
+    const item = this.equipment[slot];
+    if (!item) return 'empty';
+    if (this.bagFull) return 'full';
+    this.armorItems.push(item);
+    delete this.equipment[slot];
+    return 'ok';
   }
 
   /** Equips an armor piece from the bag, swapping whatever was in that slot back into the bag. */

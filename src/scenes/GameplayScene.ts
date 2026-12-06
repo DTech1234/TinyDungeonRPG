@@ -39,6 +39,7 @@ import { VfxSystem } from '../core/Vfx';
 import { SFX } from '../core/Audio';
 import {
   rollAffixes,
+  salvageYield,
   rollRarity,
   depthMultiplier,
   rollMythicEffect,
@@ -148,6 +149,7 @@ export class GameplayScene implements Scene {
   private torchLights: TorchLight[];
   private pickups: Pickup[] = [];
   private damageNumbers: DamageNumber[] = [];
+  private bagFullTimer = 0;
   private levelUpBanners: LevelUpBanner[] = [];
   private particles = new ParticleSystem();
   private vfx: VfxSystem;
@@ -500,10 +502,22 @@ export class GameplayScene implements Scene {
       }
     }
 
+    this.bagFullTimer = Math.max(0, this.bagFullTimer - dt);
     const collectRange = PICKUP_COLLECT_RANGE + this.player.pickupRadiusBonus;
     this.pickups = this.pickups.filter((pickup) => {
       const dist = Math.hypot(this.player.col - pickup.col, this.player.row - pickup.row);
       if (dist > collectRange) return true;
+      if (pickup.loot && this.player.isLootHidden(pickup.loot.rarity)) {
+        this.autoSalvagePickup(pickup);
+        return false;
+      }
+      if (pickup.loot && this.player.bagFull) {
+        if (this.bagFullTimer <= 0) {
+          this.bagFullTimer = 1.5;
+          this.damageNumbers.push(new DamageNumber(this.player.col, this.player.row - 0.8, 'Bag full', '#ff8a80'));
+        }
+        return true;
+      }
       SFX.pickup();
       this.particles.burst(pickup.col, pickup.row, 6, '#8be9a8', { speed: 1.6, life: 0.4, size: 3, gravity: -2 });
       this.collectPickup(pickup);
@@ -590,15 +604,32 @@ export class GameplayScene implements Scene {
 
   /** Stacks the labels of item drops lying close together so their plates don't overlap. */
   private layoutPickupLabels() {
+    this.applyLootFilter();
     for (let i = 0; i < this.pickups.length; i++) {
       const a = this.pickups[i];
       a.labelStack = 0;
-      if (!a.loot) continue;
+      if (!a.loot || a.hidden) continue;
       for (let j = 0; j < i; j++) {
         const b = this.pickups[j];
-        if (b.loot && Math.abs(a.col - b.col) < 2.2 && Math.abs(a.row - b.row) < 0.5) a.labelStack++;
+        if (b.loot && !b.hidden &&Math.abs(a.col - b.col) < 2.2 && Math.abs(a.row - b.row) < 0.5) a.labelStack++;
       }
     }
+  }
+
+  /** Marks ground items the player's loot filter hides; the inventory calls this right after changing the filter. */
+  applyLootFilter() {
+    for (const p of this.pickups) p.hidden = !!p.loot && this.player.isLootHidden(p.loot.rarity);
+  }
+
+  /** A filtered drop is salvaged straight into materials the moment the player walks over it. */
+  private autoSalvagePickup(pickup: Pickup) {
+    if (!pickup.loot) return;
+    const { scrap, essence, core } = salvageYield(pickup.loot.rarity);
+    this.player.materials.scrap += scrap;
+    this.player.materials.essence += essence;
+    this.player.materials.core += core;
+    const parts = [scrap > 0 ? `+${scrap} Scrap` : '', essence > 0 ? `+${essence} Essence` : '', core > 0 ? `+${core} Core` : ''].filter(Boolean);
+    if (parts.length > 0) this.damageNumbers.push(new DamageNumber(pickup.col, pickup.row - 0.3, parts.join(' '), '#b8b8c8'));
   }
 
   private collectPickup(pickup: Pickup) {

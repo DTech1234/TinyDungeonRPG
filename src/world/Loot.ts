@@ -134,6 +134,15 @@ export function rollAffixValue(stat: AffixStat, depthMult: number, quality?: num
   return Math.max(1, Math.round((def.min + t * (def.max - def.min)) * depthMult));
 }
 
+/** Where an existing affix value sits in its possible range at the item's depth, 0-1. Inverts
+ * rollAffixValue (value = round((min + t * (max - min)) * depthMult)), so it is accurate up to
+ * the integer rounding of the stored value; clamped because reforge/ascend can land marginally outside. */
+export function affixRollQuality(stat: AffixStat, value: number, depth: number): number {
+  const def = affixDef(stat);
+  const base = value / depthMultiplier(depth);
+  return Math.max(0, Math.min(1, (base - def.min) / (def.max - def.min)));
+}
+
 /** Quality used by legendary/mythic rolls: always in the top 15% of the range. */
 export function topQuality(): number {
   return 0.85 + Math.random() * 0.15;

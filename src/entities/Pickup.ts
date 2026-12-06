@@ -34,6 +34,8 @@ export class Pickup {
   static showAllLabels = false;
   /** How many nearby item labels sit below this one; set by GameplayScene so drops don't overlap. */
   labelStack = 0;
+  /** Set by GameplayScene from the loot filter: no label, beam or icon, just a faint dot. */
+  hidden = false;
 
   constructor(col: number, row: number, kind: PickupKind, loot?: RolledLoot) {
     this.col = col;
@@ -44,6 +46,14 @@ export class Pickup {
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
     const { x, y } = camera.worldToScreen(this.col, this.row);
+    if (this.hidden) {
+      ctx.save();
+      ctx.globalAlpha = 0.3;
+      ctx.fillStyle = '#c9c9d4';
+      ctx.fillRect(Math.round(x) - 1, Math.round(y) + 6, 3, 3);
+      ctx.restore();
+      return;
+    }
     this.renderLight(ctx, x, y);
     if (this.loot) {
       drawIcon(ctx, this.loot.icon, x, y, fitScale(this.loot.icon, SPRITE_SIZE + 4));
@@ -90,7 +100,7 @@ export class Pickup {
   /** Floating rarity-colored name plate, drawn in its own pass after all world drawables so no
    * sprite hides it. Magic+ always; common only while Alt is held. */
   renderLabel(ctx: CanvasRenderingContext2D, camera: Camera) {
-    if (!this.loot?.name) return;
+    if (!this.loot?.name || this.hidden) return;
     if (this.loot.rarity === 'common' && !Pickup.showAllLabels) return;
     const { x, y } = camera.worldToScreen(this.col, this.row);
     const color = RARITY_COLOR[this.loot.rarity];

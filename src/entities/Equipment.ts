@@ -3,7 +3,13 @@ import type { Rarity } from '../core/UiPanel';
 
 export type ArmorSlot = 'helmet' | 'chest' | 'gloves' | 'boots';
 
+/** Player-set protection mark: junk feeds "Salvage all junk", favorite is never bulk-salvaged. */
+export type ItemMark = 'junk' | 'favorite';
+
 export interface ArmorItem {
+  mark?: ItemMark;
+  /** Picked up since the inventory was last opened (cleared when seen). */
+  isNew?: boolean;
   id: string;
   slot: ArmorSlot;
   name: string;

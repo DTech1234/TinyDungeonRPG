@@ -7,7 +7,28 @@ const SLOT_KEY_CODE: Record<AbilitySlot, string> = {
   R: 'KeyR',
 };
 
+/** A canvas press for menu-style UIs (separate from the gameplay-only pendingClick above). */
+export interface UiClick {
+  x: number;
+  y: number;
+  button: number;
+  shift: boolean;
+  ctrl: boolean;
+  double: boolean;
+  touch: boolean;
+}
+
+const DOUBLE_CLICK_MS = 350;
+const DOUBLE_CLICK_DIST = 10;
+
 export class InputManager {
+  /** Canvas-local pointer position (null until the pointer has been seen over the canvas). */
+  pointer: { x: number; y: number } | null = null;
+  /** True when the most recent pointer event came from a mouse/pen rather than a finger. */
+  pointerIsMouse = true;
+  private uiClicks: UiClick[] = [];
+  private wheelAccum = 0;
+  private lastLeftClick: { x: number; y: number; t: number } | null = null;
   private keysDown = new Set<string>();
   private keysJustPressed = new Set<string>();
   private joystickVector = { x: 0, y: 0 };
@@ -40,8 +61,38 @@ export class InputManager {
 
     canvas.addEventListener('pointerdown', (e) => {
       const rect = canvas.getBoundingClientRect();
-      this.pendingClick = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      this.pendingClick = { x, y };
+      this.pointer = { x, y };
+      this.pointerIsMouse = e.pointerType !== 'touch';
+
+      let double = false;
+      if (e.button === 0) {
+        const last = this.lastLeftClick;
+        const now = performance.now();
+        double = !!last && now - last.t < DOUBLE_CLICK_MS && Math.hypot(x - last.x, y - last.y) < DOUBLE_CLICK_DIST;
+        this.lastLeftClick = double ? null : { x, y, t: now };
+      }
+      this.uiClicks.push({ x, y, button: e.button, shift: e.shiftKey, ctrl: e.ctrlKey, double, touch: e.pointerType === 'touch' });
     });
+    canvas.addEventListener('pointermove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      this.pointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      this.pointerIsMouse = e.pointerType !== 'touch';
+    });
+    canvas.addEventListener('pointerleave', () => {
+      this.pointer = null;
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.wheelAccum += e.deltaY;
+      },
+      { passive: false },
+    );
 
     this.setupJoystick();
     this.setupAttackButton();
@@ -195,6 +246,20 @@ export class InputManager {
     return click;
   }
 
+  /** Every canvas press since the last frame, with modifiers and double-click detection. Cleared in endFrame. */
+  consumeUiClicks(): UiClick[] {
+    const clicks = this.uiClicks;
+    this.uiClicks = [];
+    return clicks;
+  }
+
+  /** Accumulated wheel delta (positive = scroll down) since the last call. */
+  consumeWheel(): number {
+    const d = this.wheelAccum;
+    this.wheelAccum = 0;
+    return d;
+  }
+
   wasPausePressed(): boolean {
     return this.wasJustPressed('Escape') || this.wasJustPressed('KeyP');
   }
@@ -230,5 +295,7 @@ export class InputManager {
 
   endFrame() {
     this.keysJustPressed.clear();
+    this.uiClicks = [];
+    this.wheelAccum = 0;
   }
 }
