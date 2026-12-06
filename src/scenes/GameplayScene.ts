@@ -38,6 +38,7 @@ import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
 import { VfxSystem } from '../core/Vfx';
 import { SFX } from '../core/Audio';
+import { Minimap } from '../core/Minimap';
 import {
   rollAffixes,
   salvageYield,
@@ -157,6 +158,7 @@ export class GameplayScene implements Scene {
   private projectiles: Projectile[] = [];
   private enemyProjectiles: EnemyProjectile[] = [];
   private hitStopTimer = 0;
+  private minimap: Minimap;
   private readonly modifier: FloorModifier;
 
   // --- Boss floor (milestone 4, "A Real Boss Fight") - every 5th depth. `boss` is a single
@@ -207,6 +209,8 @@ export class GameplayScene implements Scene {
     const stairsPos = findNearestWalkable(this.map, stairsAnchor.col, stairsAnchor.row);
     this.stairs = new Stairs(stairsPos.col, stairsPos.row);
     this.stairs.locked = onBossFloor;
+    this.minimap = new Minimap(this.map);
+    this.minimap.update(0, this.player.col, this.player.row);
     // Stairs breadcrumb trail (wayfinding/balance milestone) - computed once per floor load,
     // never per frame.
     this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
@@ -281,6 +285,19 @@ export class GameplayScene implements Scene {
   }
 
   update(dt: number) {
+    const input = this.game.input;
+    if (this.minimap.expanded) {
+      const clicked = input.consumeClick() !== null;
+      if (clicked || input.wasJustPressed('KeyM') || input.wasJustPressed('Escape')) this.minimap.expanded = false;
+      this.minimap.update(dt, this.player.col, this.player.row);
+      return;
+    }
+    if (input.wasJustPressed('KeyM')) {
+      this.minimap.expanded = true;
+      return;
+    }
+    if (input.wasJustPressed('KeyN')) this.minimap.visible = !this.minimap.visible;
+
     if (this.game.input.wasPausePressed()) {
       this.game.scenes.change(new PauseScene(this.game, this));
       return;
@@ -302,7 +319,9 @@ export class GameplayScene implements Scene {
     this.layoutPickupLabels();
 
     const click = this.game.input.consumeClick();
-    if (click) {
+    if (click && this.minimap.hitTestCorner(click.x, click.y, this.game.canvas.clientWidth)) {
+      this.minimap.expanded = true;
+    } else if (click) {
       const world = this.camera.screenToWorld(click.x, click.y);
       this.player.setClickTarget(world.col, world.row, this.livingEnemies);
     }
@@ -531,6 +550,7 @@ export class GameplayScene implements Scene {
     this.hitStopTimer = Math.max(this.hitStopTimer, this.vfx.takeHitStop());
 
     this.camera.follow(this.player.col, this.player.row);
+    this.minimap.update(dt, this.player.col, this.player.row);
 
     if (!this.player.isAlive) {
       this.game.scenes.change(new GameOverScene(this.game, this.player.level, this.depth));
@@ -696,6 +716,14 @@ export class GameplayScene implements Scene {
     this.vfx.render(ctx, 'screen', view);
     this.renderVignette(ctx, w, h);
     this.renderHUD(ctx);
+    this.minimap.render(ctx, w, h, {
+      playerCol: this.player.col,
+      playerRow: this.player.row,
+      classId: this.player.classDef.id,
+      stairs: this.stairs,
+      boss: this.boss && this.boss.isAlive ? this.boss : null,
+      enemies: this.livingEnemies,
+    });
   }
 
   /** Code-driven torch-flicker glow (Part 6 of the level-dressing spec) - a warm additive pool
@@ -772,7 +800,7 @@ export class GameplayScene implements Scene {
 
     ctx.font = '10px system-ui, sans-serif';
     ctx.fillStyle = '#8a7a9a';
-    ctx.fillText('Click to move/attack - I: inventory - T: talents - B: abilities', 22, 82);
+    ctx.fillText('Click to move/attack - I: inventory - T: talents - B: abilities - M: map - N: minimap', 22, 82);
 
     // --- Bottom-center: Diablo-style health orb + ability bar ---
     const barY = h - 86;
