@@ -3,6 +3,7 @@ import { Game } from './core/Game';
 import { MenuScene } from './scenes/MenuScene';
 import { spritesReady } from './core/Sprites';
 import { animationFramesReady } from './core/Animation';
+import { iconsReady } from './core/Icons';
 import { SFX } from './core/Audio';
 
 // Browsers block audio until a real user gesture - unlock on the first one, whichever comes first.
@@ -35,7 +36,7 @@ resize();
 game.ctx.fillStyle = '#0d0a14';
 game.ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
 
-Promise.all([spritesReady(), animationFramesReady()]).then(() => {
+Promise.all([spritesReady(), animationFramesReady(), iconsReady()]).then(() => {
   game.scenes.change(new MenuScene(game));
 
   let lastTime = performance.now();

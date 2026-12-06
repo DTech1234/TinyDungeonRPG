@@ -53,6 +53,7 @@ export interface InventoryItem {
   depth: number;
   crafts: number;
   undo?: ItemSnapshot;
+  iconSeed?: number;
 }
 
 export type CraftAction = 'reroll' | 'rerollProc' | 'reforge' | 'ascend' | 'deepen';
@@ -179,7 +180,7 @@ export class Player extends Entity {
     this.attackTarget = null;
   }
 
-  private get equippedItem(): InventoryItem {
+  get equippedItem(): InventoryItem {
     return this.inventory.find((i) => i.id === this.equippedItemId) ?? this.inventory[0];
   }
 
@@ -650,8 +651,9 @@ export class Player extends Entity {
     rarity: Rarity = 'common',
     mythicEffect?: MythicEffectId,
     depth = 1,
+    iconSeed?: number,
   ) {
-    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect, depth, crafts: 0 });
+    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed });
   }
 
   /** Adds a found armor piece to the bag - it does NOT auto-equip. */
@@ -663,8 +665,9 @@ export class Player extends Entity {
     rarity: Rarity = 'common',
     mythicEffect?: MythicEffectId,
     depth = 1,
+    iconSeed?: number,
   ) {
-    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect, depth, crafts: 0 });
+    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect, depth, crafts: 0, iconSeed });
   }
 
   equip(itemId: string) {

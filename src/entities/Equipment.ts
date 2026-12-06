@@ -14,6 +14,7 @@ export interface ArmorItem {
   depth: number;
   crafts: number;
   undo?: ItemSnapshot;
+  iconSeed?: number;
 }
 
 export const ARMOR_SLOTS: ArmorSlot[] = ['helmet', 'chest', 'gloves', 'boots'];
@@ -38,13 +39,4 @@ export const ARMOR_SLOT_BASE_VALUE: Record<ArmorSlot, number> = {
   chest: 8,
   gloves: 3,
   boots: 3,
-};
-
-/** Tint applied over the shared crate silhouette so each slot reads as a distinct piece
- * on the ground/in the bag, without needing a dedicated sprite per armor slot. */
-export const ARMOR_SLOT_TINT: Record<ArmorSlot, string | null> = {
-  helmet: 'rgba(180,185,200,0.55)',
-  chest: 'rgba(196,90,60,0.55)',
-  gloves: 'rgba(196,168,90,0.55)',
-  boots: 'rgba(110,80,60,0.6)',
 };

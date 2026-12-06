@@ -2,6 +2,7 @@ import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
 import { GameplayScene } from './GameplayScene';
 import { drawContained } from '../core/renderUtils';
+import { ICON_ATTRIBUTION } from '../core/Icons';
 import { CLASSES, type ClassId } from '../entities/Classes';
 
 const CLASS_ORDER: ClassId[] = ['paladin', 'mage', 'archer'];
@@ -85,5 +86,27 @@ export class MenuScene implements Scene {
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = '#7a6d94';
     ctx.fillText('A procedurally-generated dungeon awaits', w / 2, cardY + cardH + 68);
+
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(168,155,194,0.6)';
+    const lines = wrapLines(ctx, ICON_ATTRIBUTION, Math.min(w - 32, 560));
+    const lineH = 13;
+    lines.forEach((line, i) => ctx.fillText(line, w / 2, h - 14 - (lines.length - 1 - i) * lineH));
   }
+}
+
+function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const test = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }

@@ -428,3 +428,43 @@ composited stack test in Milestone 3) - flag for a playtest check if the frame p
 given doorway orientation.
 
 License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
+
+---
+
+Icon pass (inventory/HUD icons) - files in src/assets/sprites/icons/, registry in src/core/Icons.ts.
+Visual QC: zoomed 6x-8x nearest-neighbor contact sheets of every candidate placed next to DT2 sprites
+(knight_m, wizzard_m, elf_m, goblin, ogre, flask, chest, crate); all outlined, flat, similar palette,
+16x16 grid scale - PASS. Final sheet (scratch, not committed):
+C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\v13\final_contactsheet.png
+
+1) Kyrise's Free 16x16 RPG Icon Pack V1.3 - https://kyrise.itch.io/kyrises-free-16x16-rpg-icon-pack
+   License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+   https://creativecommons.org/licenses/by/4.0/  -- ATTRIBUTION REQUIRED (shown in-game, see below).
+   Files are unmodified copies of icons/16x16/<source>.png.
+   - helmet_01a, 01b, 02b, 01c, 01d, 02e -> armor_helmet_1..6
+   - gloves_01a..01e -> armor_gloves_1..5
+   - boots_01a..01e  -> armor_boots_1..5
+   - skill icons (composed from existing item sprites, no dedicated skill pack matched):
+       boots_01d -> skill_paladin_q (Charge)        shield_02b -> skill_paladin_w (Shield Wall)
+       sword_02e -> skill_paladin_e (Cleave)        crystal_01b -> skill_paladin_r (Consecration)
+       shard_01d -> skill_mage_q (Fireball)         shield_01c -> skill_mage_w (Arcane Guard)
+       scroll_01d -> skill_mage_e (Blink)           gem_01g -> skill_mage_r (Meteor)
+       arrow_01a -> skill_archer_q (Power Shot)     boots_01b -> skill_archer_w (Fleet Stride)
+       boots_01a -> skill_archer_e (Roll)           arrow_02d -> skill_archer_r (Piercing Shot)
+   Required attribution line (exported as ICON_ATTRIBUTION in src/core/Icons.ts):
+   "Icons by Kyrise (kyrise.itch.io/kyrises-free-16x16-rpg-icon-pack), licensed CC BY 4.0
+    (creativecommons.org/licenses/by/4.0/). Chest armor icons by Shade (CC0)."
+   (Pack was obtained via the itch.io page's own free download; V1.3 is the first version with gloves/boots.)
+
+2) Shade's "16x16 Assorted RPG Icons" - https://opengameart.org/content/16x16-assorted-rpg-icons
+   License: CC0 (public domain), no attribution required.
+   Cropped (16x16 cells, row,col from the top-left of armours.png) into armor_chest_1..6:
+   (1,0) cloth tunic, (0,0) leather, (5,2) blue robe, (8,2) iron mail, (14,3) steel plate, (16,3) gold plate.
+
+3) 0x72 DungeonTileset II v1.7 (CC0) - weapon icons, unmodified frames:
+   weapon_paladin_1..7 = rusty_sword, mace, regular_sword, knight_sword, red_gem_sword, golden_sword, lavish_sword
+   weapon_mage_1..2    = green_magic_staff, red_magic_staff
+   weapon_archer_1..2  = bow, bow_2
+
+Considered and rejected for skill icons: Quintino Pixels "Free Pixel Art Skill Icons" (license stated only as
+"CC 1.0", ambiguous, .rar), kurai7 "40 Free Pixel RPG Skill Icons" (custom terms restricting redistribution).

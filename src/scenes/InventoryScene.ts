@@ -3,7 +3,8 @@ import type { Scene } from '../core/SceneManager';
 import type { GameplayScene } from './GameplayScene';
 import { Sprites } from '../core/Sprites';
 import { drawContained } from '../core/renderUtils';
-import type { WeaponTier, InventoryItem, CraftAction, MaterialCost } from '../entities/Player';
+import { drawIcon, fitScale, itemIcon, type IconSubject } from '../core/Icons';
+import type { InventoryItem, CraftAction, MaterialCost } from '../entities/Player';
 import { drawPanel, drawPanelTitle, RARITY_COLOR, type Rarity } from '../core/UiPanel';
 import {
   affixLabel,
@@ -14,13 +15,30 @@ import {
   type Affix,
   type AffixStat,
 } from '../world/Loot';
-import { ARMOR_SLOTS, ARMOR_SLOT_LABEL, ARMOR_SLOT_TINT, type ArmorItem, type ArmorSlot } from '../entities/Equipment';
+import { ARMOR_SLOTS, ARMOR_SLOT_LABEL, type ArmorItem } from '../entities/Equipment';
 
-const WEAPON_SPRITE: Record<WeaponTier, HTMLImageElement> = {
-  dagger: Sprites.dagger,
-  iron: Sprites.swordIron,
-  ruby: Sprites.swordRuby,
-};
+/** ARPG-style item cell: dark backing, rarity-tinted fill, rarity border (gold when selected), integer-scaled icon. */
+function drawItemFrame(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+  selected: boolean,
+) {
+  ctx.fillStyle = 'rgba(10,7,16,0.85)';
+  ctx.fillRect(x, y, size, size);
+  ctx.save();
+  ctx.globalAlpha = 0.22;
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, size, size);
+  ctx.restore();
+  drawIcon(ctx, img, x + size / 2, y + size / 2, fitScale(img, size - 2));
+  ctx.strokeStyle = selected ? '#ffe082' : color;
+  ctx.lineWidth = selected ? 2 : 1.5;
+  ctx.strokeRect(x + 0.5, y + 0.5, size - 1, size - 1);
+}
 
 type BagEntry = { kind: 'weapon'; item: InventoryItem } | { kind: 'armor'; item: ArmorItem };
 
@@ -244,14 +262,19 @@ export class InventoryScene implements Scene {
 
     // --- Equipped summary row: weapon + 4 armor slots ---
     const equipY = panelY + 52;
-    const equipSlots: Array<{ label: string; sprite: HTMLImageElement; tint: string | null; rarity: string | null }> = [
-      { label: 'Weapon', sprite: WEAPON_SPRITE[player.weaponTier], tint: null, rarity: RARITY_COLOR_OF(player.inventory.find((i) => i.id === player.equippedItemId)?.rarity) },
+    const classId = player.classDef.id;
+    const equippedWeapon = player.inventory.find((i) => i.id === player.equippedItemId);
+    const equipSlots: Array<{ label: string; icon: HTMLImageElement | null; rarity: string | null }> = [
+      {
+        label: 'Weapon',
+        icon: equippedWeapon ? itemIcon(equippedWeapon, classId) : null,
+        rarity: RARITY_COLOR_OF(equippedWeapon?.rarity),
+      },
       ...ARMOR_SLOTS.map((slot) => {
         const equipped = player.equipment[slot];
         return {
           label: ARMOR_SLOT_LABEL[slot],
-          sprite: Sprites.crate,
-          tint: ARMOR_SLOT_TINT[slot],
+          icon: equipped ? itemIcon(equipped, classId) : null,
           rarity: equipped ? RARITY_COLOR[equipped.rarity] : null,
         };
       }),
@@ -260,20 +283,14 @@ export class InventoryScene implements Scene {
     const equipTotalW = equipSlots.length * EQUIP_SLOT_SIZE + (equipSlots.length - 1) * equipGap;
     let equipX = panelX + (panelW - equipTotalW) / 2;
     for (const slot of equipSlots) {
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.fillRect(equipX, equipY, EQUIP_SLOT_SIZE, EQUIP_SLOT_SIZE);
-      ctx.strokeStyle = slot.rarity ?? 'rgba(255,255,255,0.25)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(equipX, equipY, EQUIP_SLOT_SIZE, EQUIP_SLOT_SIZE);
-      if (slot.rarity) {
-        drawContained(ctx, slot.sprite, equipX + 7, equipY + 7, EQUIP_SLOT_SIZE - 14, EQUIP_SLOT_SIZE - 14);
-        if (slot.tint) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'source-atop';
-          ctx.fillStyle = slot.tint;
-          ctx.fillRect(equipX + 7, equipY + 7, EQUIP_SLOT_SIZE - 14, EQUIP_SLOT_SIZE - 14);
-          ctx.restore();
-        }
+      if (slot.icon && slot.rarity) {
+        drawItemFrame(ctx, slot.icon, equipX, equipY, EQUIP_SLOT_SIZE, slot.rarity, false);
+      } else {
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(equipX, equipY, EQUIP_SLOT_SIZE, EQUIP_SLOT_SIZE);
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(equipX, equipY, EQUIP_SLOT_SIZE, EQUIP_SLOT_SIZE);
       }
       ctx.font = '10px system-ui, sans-serif';
       ctx.fillStyle = '#8a7a9a';
@@ -350,22 +367,7 @@ export class InventoryScene implements Scene {
       ctx.fillStyle = isSelected ? 'rgba(255,255,255,0.1)' : 'rgba(255,255,255,0.03)';
       ctx.fillRect(listX - 8, rowY - 6, listWidth, ROW_HEIGHT - 8);
 
-      ctx.strokeStyle = isSelected ? '#ffe082' : rarityColor;
-      ctx.lineWidth = isSelected ? 2 : 1;
-      ctx.strokeRect(listX, rowY - 2, 32, 32);
-      if (entry.kind === 'weapon') {
-        drawContained(ctx, WEAPON_SPRITE[entry.item.tier], listX + 2, rowY, 28, 28);
-      } else {
-        drawContained(ctx, Sprites.crate, listX + 2, rowY, 28, 28);
-        const tint = ARMOR_SLOT_TINT[entry.item.slot];
-        if (tint) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'source-atop';
-          ctx.fillStyle = tint;
-          ctx.fillRect(listX + 2, rowY, 28, 28);
-          ctx.restore();
-        }
-      }
+      drawItemFrame(ctx, itemIcon(item as IconSubject, player.classDef.id), listX, rowY - 2, 34, rarityColor, isSelected);
 
       ctx.font = 'bold 15px system-ui, sans-serif';
       ctx.fillStyle = rarityColor;

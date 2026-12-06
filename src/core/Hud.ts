@@ -1,3 +1,6 @@
+import type { ClassId } from '../entities/Classes';
+import { drawIcon } from './Icons';
+
 export function drawOrb(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -41,93 +44,67 @@ export function drawOrb(
   ctx.stroke();
 }
 
-type IconDrawer = (ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) => void;
-
-export type AbilityShapeIcon = 'dash' | 'guard' | 'nova' | 'projectile' | 'speedToggle';
-
-export const AbilityIcons: Record<AbilityShapeIcon, IconDrawer> = {
-  dash: (ctx, cx, cy, size) => {
-    ctx.fillStyle = '#8ad7ff';
-    ctx.beginPath();
-    ctx.moveTo(cx - size * 0.3, cy - size * 0.35);
-    ctx.lineTo(cx + size * 0.35, cy);
-    ctx.lineTo(cx - size * 0.3, cy + size * 0.35);
-    ctx.lineTo(cx - size * 0.1, cy);
-    ctx.closePath();
-    ctx.fill();
-  },
-  nova: (ctx, cx, cy, size) => {
-    ctx.strokeStyle = '#ffb066';
-    ctx.lineWidth = Math.max(2, size * 0.1);
-    for (let i = 0; i < 6; i++) {
-      const angle = (i / 6) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(angle) * size * 0.15, cy + Math.sin(angle) * size * 0.15);
-      ctx.lineTo(cx + Math.cos(angle) * size * 0.4, cy + Math.sin(angle) * size * 0.4);
-      ctx.stroke();
-    }
-  },
-  guard: (ctx, cx, cy, size) => {
-    ctx.fillStyle = '#9bb0ff';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - size * 0.38);
-    ctx.lineTo(cx + size * 0.3, cy - size * 0.22);
-    ctx.lineTo(cx + size * 0.3, cy + size * 0.1);
-    ctx.quadraticCurveTo(cx + size * 0.3, cy + size * 0.35, cx, cy + size * 0.42);
-    ctx.quadraticCurveTo(cx - size * 0.3, cy + size * 0.35, cx - size * 0.3, cy + size * 0.1);
-    ctx.lineTo(cx - size * 0.3, cy - size * 0.22);
-    ctx.closePath();
-    ctx.fill();
-  },
-  projectile: (ctx, cx, cy, size) => {
-    ctx.fillStyle = '#ff9e6b';
-    ctx.beginPath();
-    ctx.moveTo(cx + size * 0.35, cy);
-    ctx.lineTo(cx - size * 0.05, cy - size * 0.18);
-    ctx.lineTo(cx - size * 0.3, cy);
-    ctx.lineTo(cx - size * 0.05, cy + size * 0.18);
-    ctx.closePath();
-    ctx.fill();
-  },
-  speedToggle: (ctx, cx, cy, size) => {
-    ctx.strokeStyle = '#8bffa8';
-    ctx.lineWidth = Math.max(2, size * 0.08);
-    ctx.lineCap = 'round';
-    [-0.18, 0, 0.18].forEach((dy, i) => {
-      const len = size * (0.4 - i * 0.08);
-      ctx.beginPath();
-      ctx.moveTo(cx - len / 2, cy + dy * size);
-      ctx.lineTo(cx + len / 2, cy + dy * size);
-      ctx.stroke();
-    });
-  },
+const CLASS_GLOW: Record<ClassId, string> = {
+  paladin: '255,208,90',
+  mage: '140,120,255',
+  archer: '110,220,130',
 };
+
+/**
+ * Skill badge: dark rounded backdrop + soft class-colored radial glow + the 16x16 sprite at an
+ * integer scale. The glow and backdrop are what make an item-style icon read as an ability.
+ */
+export function drawSkillBadge(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  classId: ClassId,
+  x: number,
+  y: number,
+  size: number,
+  dim = false,
+) {
+  const cx = x + size / 2;
+  const cy = y + size / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, size * 0.22);
+  ctx.fillStyle = 'rgba(14,10,22,0.92)';
+  ctx.fill();
+  ctx.clip();
+  if (dim) ctx.globalAlpha = 0.3;
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, size * 0.62);
+  glow.addColorStop(0, `rgba(${CLASS_GLOW[classId]},0.55)`);
+  glow.addColorStop(0.6, `rgba(${CLASS_GLOW[classId]},0.16)`);
+  glow.addColorStop(1, `rgba(${CLASS_GLOW[classId]},0)`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(x, y, size, size);
+  drawIcon(ctx, img, cx, cy, Math.max(1, Math.floor((size - 4) / 16)));
+  ctx.restore();
+}
 
 export function drawAbilitySlot(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   size: number,
-  icon: IconDrawer,
+  classId: ClassId,
+  icon: HTMLImageElement,
   cooldownRatio: number,
   keyLabel: string,
   locked = false,
 ) {
-  ctx.fillStyle = 'rgba(20,15,30,0.85)';
-  ctx.fillRect(x, y, size, size);
+  drawSkillBadge(ctx, icon, classId, x, y, size, locked);
 
-  ctx.save();
-  if (locked) ctx.globalAlpha = 0.3;
-  icon(ctx, x + size / 2, y + size / 2, size);
-  ctx.restore();
-
+  const radius = size * 0.22;
   if (locked) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, size, size, radius);
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(x, y, size, size);
+    ctx.fill();
   } else if (cooldownRatio > 0) {
     ctx.save();
     ctx.beginPath();
-    ctx.rect(x, y, size, size);
+    ctx.roundRect(x, y, size, size, radius);
     ctx.clip();
     ctx.fillStyle = 'rgba(0,0,0,0.72)';
     ctx.fillRect(x, y, size, size * cooldownRatio);
@@ -136,7 +113,9 @@ export function drawAbilitySlot(
 
   ctx.strokeStyle = locked ? 'rgba(201,168,76,0.4)' : '#c9a84c';
   ctx.lineWidth = 2;
-  ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+  ctx.beginPath();
+  ctx.roundRect(x + 1, y + 1, size - 2, size - 2, radius);
+  ctx.stroke();
 
   ctx.fillStyle = '#f5e6c8';
   ctx.font = 'bold 10px system-ui, sans-serif';

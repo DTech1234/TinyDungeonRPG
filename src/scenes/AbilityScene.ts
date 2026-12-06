@@ -2,7 +2,8 @@ import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
 import type { GameplayScene } from './GameplayScene';
 import { drawPanel, drawPanelTitle } from '../core/UiPanel';
-import { AbilityIcons, type AbilityShapeIcon } from '../core/Hud';
+import { drawSkillBadge } from '../core/Hud';
+import { skillIcon } from '../core/Icons';
 import type { AbilitySlot } from '../core/InputManager';
 import { MAX_ABILITY_RANK } from '../entities/Classes';
 
@@ -72,15 +73,12 @@ export class AbilityScene implements Scene {
       ctx.lineWidth = isSelected ? 2 : 1;
       ctx.strokeRect(boxX, panelY + 58, boxW, 280);
 
-      ctx.save();
-      ctx.fillStyle = 'rgba(20,15,30,0.85)';
-      ctx.fillRect(colX + colW / 2 - iconSize / 2, iconY, iconSize, iconSize);
-      if (locked) ctx.globalAlpha = 0.35;
-      AbilityIcons[def.effect.shape as AbilityShapeIcon](ctx, colX + colW / 2, iconY + iconSize / 2, iconSize);
-      ctx.restore();
+      drawSkillBadge(ctx, skillIcon(player.classDef.id, slot), player.classDef.id, colX + colW / 2 - iconSize / 2, iconY, iconSize, locked);
       ctx.strokeStyle = '#c9a84c';
       ctx.lineWidth = 2;
-      ctx.strokeRect(colX + colW / 2 - iconSize / 2, iconY, iconSize, iconSize);
+      ctx.beginPath();
+      ctx.roundRect(colX + colW / 2 - iconSize / 2 + 1, iconY + 1, iconSize - 2, iconSize - 2, iconSize * 0.22);
+      ctx.stroke();
 
       ctx.font = 'bold 11px system-ui, sans-serif';
       ctx.fillStyle = '#f5e6c8';

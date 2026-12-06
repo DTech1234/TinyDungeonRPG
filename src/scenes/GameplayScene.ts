@@ -32,7 +32,8 @@ import { Fountain } from '../entities/Fountain';
 import { Sprites } from '../core/Sprites';
 import { TILE_SIZE } from '../core/Grid';
 import { drawContained } from '../core/renderUtils';
-import { drawOrb, drawAbilitySlot, AbilityIcons, type AbilityShapeIcon } from '../core/Hud';
+import { drawOrb, drawAbilitySlot } from '../core/Hud';
+import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
 import { SFX } from '../core/Audio';
 import {
@@ -576,7 +577,9 @@ export class GameplayScene implements Scene {
     const prefix = rarity === 'mythic' ? 'Mythic ' : rarity === 'legendary' ? 'Ancient ' : '';
     const armorSlot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === kind);
     const baseName = armorSlot ? ARMOR_SLOT_BASE_NAME[armorSlot] : kind === 'ruby_blade' ? 'Ruby Blade' : 'Iron Sword';
-    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect, name: prefix + baseName });
+    const iconSeed = newIconSeed();
+    const icon = itemIcon({ id: '', rarity, slot: armorSlot, iconSeed }, this.player.classDef.id);
+    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect, name: prefix + baseName, icon, iconSeed });
   }
 
   /** Stacks the labels of item drops lying close together so their plates don't overlap. */
@@ -604,15 +607,15 @@ export class GameplayScene implements Scene {
       this.player.heal(POTION_HEAL * (this.modifier.potionHealMult ?? 1));
     } else if (pickup.kind === 'iron_sword') {
       const bonus = Math.round(6 * depthMult * rarityMult);
-      this.player.addWeapon('iron', `${namePrefix}Iron Sword`, bonus, affixes, rarity, mythicEffect, this.depth);
+      this.player.addWeapon('iron', `${namePrefix}Iron Sword`, bonus, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
     } else if (pickup.kind === 'ruby_blade') {
       const bonus = Math.round(14 * depthMult * rarityMult);
-      this.player.addWeapon('ruby', `${namePrefix}Ruby Blade`, bonus, affixes, rarity, mythicEffect, this.depth);
+      this.player.addWeapon('ruby', `${namePrefix}Ruby Blade`, bonus, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
     } else {
       const slot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === pickup.kind);
       if (!slot) return;
       const armorValue = Math.round(ARMOR_SLOT_BASE_VALUE[slot] * depthMult * rarityMult);
-      this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect, this.depth);
+      this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
     }
   }
 
@@ -725,9 +728,7 @@ export class GameplayScene implements Scene {
     ctx.fillStyle = '#64b5f6';
     ctx.fillRect(22, 40, 176 * (player.xp / player.xpToNext), 6);
 
-    const weaponSprite =
-      player.weaponTier === 'ruby' ? Sprites.swordRuby : player.weaponTier === 'iron' ? Sprites.swordIron : Sprites.dagger;
-    drawContained(ctx, weaponSprite, 22, 54, 20, 20);
+    drawContained(ctx, itemIcon(player.equippedItem, player.classDef.id), 22, 54, 20, 20);
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = '#c9b8e0';
     ctx.fillText(`Dmg ${player.attackDamage}`, 48, 68);
@@ -759,7 +760,8 @@ export class GameplayScene implements Scene {
         slotX,
         barY - slotSize / 2,
         slotSize,
-        AbilityIcons[def.effect.shape as AbilityShapeIcon],
+        player.classDef.id,
+        skillIcon(player.classDef.id, slot),
         ratio,
         slot,
         rank === 0,
