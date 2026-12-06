@@ -24,7 +24,7 @@ export class InputManager {
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Tab') e.preventDefault(); // used to toggle inventory - don't let it shift focus
+      if (e.code === 'Tab' || e.code === 'AltLeft' || e.code === 'AltRight') e.preventDefault(); // used to toggle inventory - don't let it shift focus
       if (!this.keysDown.has(e.code)) {
         this.keysJustPressed.add(e.code);
         if (e.code === 'Space') this.attackJustPressed = true;

@@ -99,6 +99,17 @@ class AudioManager {
     setTimeout(() => this.tone(1320, 0.1, 'sine', 0.18), 60);
   }
 
+  /** Bright rising chime for a legendary/mythic drop; mythic climbs higher. */
+  rareDrop(isMythic: boolean) {
+    const notes = isMythic ? [784, 988, 1175, 1568, 2093] : [659, 880, 1109, 1319];
+    notes.forEach((f, i) => {
+      setTimeout(() => {
+        this.tone(f, 0.5, 'sine', 0.2);
+        this.tone(f * 2, 0.25, 'triangle', 0.06);
+      }, i * 70);
+    });
+  }
+
   chestOpen() {
     this.noiseBurst(0.4, 700, 0.18, 'bandpass', 3);
     this.tone(150, 0.4, 'sawtooth', 0.14, 300);

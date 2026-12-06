@@ -82,11 +82,39 @@ const ELITE_ENRAGED_SPEED_MULT = 1.45;
 export const ELITE_EXPLOSION_RADIUS = 1.7;
 export const ELITE_EXPLOSION_DAMAGE_MULT = 1.4;
 
-export const ELITE_TINT: Record<EliteAffix, string> = {
-  shielded: 'rgba(90,160,255,0.55)',
-  enraged: 'rgba(255,70,70,0.55)',
-  volatile: 'rgba(255,160,50,0.55)',
+export const ELITE_COLOR: Record<EliteAffix, string> = {
+  shielded: '#5aa0ff',
+  enraged: '#ff4646',
+  volatile: '#ffa032',
 };
+
+const OUTLINE_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7],
+];
+const silhouetteCache = new WeakMap<HTMLImageElement, Map<string, HTMLCanvasElement>>();
+
+/** Solid-color copy of a sprite frame (alpha preserved), built once per frame+color and reused
+ * every render - the outline glow is just this drawn offset in several directions. */
+function getSilhouette(img: HTMLImageElement, color: string): HTMLCanvasElement {
+  let byColor = silhouetteCache.get(img);
+  if (!byColor) {
+    byColor = new Map();
+    silhouetteCache.set(img, byColor);
+  }
+  let canvas = byColor.get(color);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const c = canvas.getContext('2d')!;
+    c.drawImage(img, 0, 0);
+    c.globalCompositeOperation = 'source-atop';
+    c.fillStyle = color;
+    c.fillRect(0, 0, canvas.width, canvas.height);
+    byColor.set(color, canvas);
+  }
+  return canvas;
+}
 
 export const ELITE_LABEL: Record<EliteAffix, string> = {
   shielded: 'Shielded',
@@ -539,16 +567,6 @@ export class Enemy extends Entity {
       return;
     }
 
-    if (this.elite) {
-      ctx.save();
-      ctx.strokeStyle = ELITE_TINT[this.elite];
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(x, y - h / 2, Math.max(w, h) / 2 + 5, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
     if (this.isBoss) this.renderBossTelegraph(ctx, x, y, h);
 
     const anim = ENEMY_ANIM[this.kind];
@@ -562,13 +580,15 @@ export class Enemy extends Entity {
 
     ctx.save();
     ctx.translate(x, y);
-    ctx.drawImage(frameImg, -w / 2, -h, w, h);
     if (this.elite) {
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = ELITE_TINT[this.elite];
-      ctx.fillRect(-w / 2, -h, w, h);
-      ctx.globalCompositeOperation = 'source-over';
+      const sil = getSilhouette(frameImg, ELITE_COLOR[this.elite]);
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTimer * 2.4);
+      const r = 1.5 + pulse * 1.0;
+      ctx.globalAlpha = 0.55 + pulse * 0.4;
+      for (const [dx, dy] of OUTLINE_DIRS) ctx.drawImage(sil, -w / 2 + dx * r, -h + dy * r, w, h);
+      ctx.globalAlpha = 1;
     }
+    ctx.drawImage(frameImg, -w / 2, -h, w, h);
     if (this.hitFlashTimer > 0 || volleyFlash > 0) {
       const alpha = Math.max((this.hitFlashTimer / HIT_FLASH_TIME) * 0.75, volleyFlash);
       ctx.globalCompositeOperation = 'source-atop';
@@ -579,10 +599,17 @@ export class Enemy extends Entity {
 
     if (this.elite) {
       ctx.save();
-      ctx.font = 'bold 10px system-ui, sans-serif';
+      const color = ELITE_COLOR[this.elite];
+      const name = this.kind.charAt(0).toUpperCase() + this.kind.slice(1);
+      ctx.font = 'bold 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = ELITE_TINT[this.elite].replace('0.55', '1');
-      ctx.fillText(ELITE_LABEL[this.elite], x, y - h - 20);
+      ctx.textBaseline = 'alphabetic';
+      const title = `${ELITE_LABEL[this.elite]} ${name}`;
+      const plateW = ctx.measureText(title).width + 10;
+      ctx.fillStyle = 'rgba(8,5,14,0.75)';
+      ctx.fillRect(x - plateW / 2, y - h - 29, plateW, 15);
+      ctx.fillStyle = color;
+      ctx.fillText(title, x, y - h - 18);
       ctx.restore();
     }
 

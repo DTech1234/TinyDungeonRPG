@@ -4,8 +4,16 @@ import type { GameplayScene } from './GameplayScene';
 import { Sprites } from '../core/Sprites';
 import { drawContained } from '../core/renderUtils';
 import type { WeaponTier, InventoryItem, CraftAction, MaterialCost } from '../entities/Player';
-import { drawPanel, drawPanelTitle, RARITY_COLOR } from '../core/UiPanel';
-import { affixLabel, rollAffixes, depthMultiplier, MYTHIC_EFFECT_LABEL, MYTHIC_MIN_DEPTH } from '../world/Loot';
+import { drawPanel, drawPanelTitle, RARITY_COLOR, type Rarity } from '../core/UiPanel';
+import {
+  affixLabel,
+  rollAffixes,
+  depthMultiplier,
+  MYTHIC_EFFECT_LABEL,
+  MYTHIC_MIN_DEPTH,
+  type Affix,
+  type AffixStat,
+} from '../world/Loot';
 import { ARMOR_SLOTS, ARMOR_SLOT_LABEL, ARMOR_SLOT_TINT, type ArmorItem, type ArmorSlot } from '../entities/Equipment';
 
 const WEAPON_SPRITE: Record<WeaponTier, HTMLImageElement> = {
@@ -23,8 +31,38 @@ const LIST_TOP_OFFSET = 156; // list top, relative to the panel top
 const FOOTER_HEIGHT = 120; // result line + two cost-footer lines + help line
 const EQUIP_SLOT_SIZE = 50;
 
+type SortMode = 'rarity' | 'slot' | 'newest';
+const SORT_ORDER: SortMode[] = ['newest', 'rarity', 'slot'];
+const SORT_LABEL: Record<SortMode, string> = { rarity: 'rarity', slot: 'slot/type', newest: 'newest' };
+const RARITY_RANK: Record<Rarity, number> = { common: 0, magic: 1, rare: 2, legendary: 3, mythic: 4 };
+const BULK_THRESHOLDS: Rarity[] = ['common', 'magic', 'rare'];
+const SLOT_RANK: Record<string, number> = { weapon: 0, helmet: 1, chest: 2, gloves: 3, boots: 4 };
+
+const AFFIX_COMPARE_LABEL: Record<AffixStat, string> = {
+  crit: 'Crit %',
+  critDamage: 'Crit Dmg %',
+  moveSpeed: 'Move Spd %',
+  maxHealth: 'Max HP',
+  lifesteal: 'Lifesteal %',
+  cooldownReduction: 'CDR %',
+  attackSpeed: 'Atk Spd %',
+  armor: 'Armor+',
+};
+
+function itemSerial(id: string): number {
+  const m = /(\d+)$/.exec(id);
+  return m ? Number(m[1]) : -1;
+}
+
+function affixTotal(affixes: Affix[], stat: AffixStat): number {
+  return affixes.filter((a) => a.stat === stat).reduce((sum, a) => sum + a.value, 0);
+}
+
 export class InventoryScene implements Scene {
   private selected = 0;
+  private selectedId = '';
+  private sortMode: SortMode = 'newest';
+  private bulkThreshold: Rarity = 'common';
   private cursor = 0;
   private cursorItemId = '';
   private message = '';
@@ -34,7 +72,7 @@ export class InventoryScene implements Scene {
 
   private bagEntries(): BagEntry[] {
     const player = this.previous.player;
-    return [
+    const entries: BagEntry[] = [
       ...player.inventory.map((item): BagEntry => ({ kind: 'weapon', item })),
       ...player.armorItems.map((item): BagEntry => ({ kind: 'armor', item })),
       ...ARMOR_SLOTS.flatMap((slot) => {
@@ -42,6 +80,55 @@ export class InventoryScene implements Scene {
         return equipped ? [{ kind: 'armor', item: equipped } as BagEntry] : [];
       }),
     ];
+    const slotRank = (e: BagEntry) => SLOT_RANK[e.kind === 'weapon' ? 'weapon' : e.item.slot];
+    const newest = (a: BagEntry, b: BagEntry) => itemSerial(b.item.id) - itemSerial(a.item.id);
+    if (this.sortMode === 'rarity') {
+      entries.sort((a, b) => RARITY_RANK[b.item.rarity] - RARITY_RANK[a.item.rarity] || newest(a, b));
+    } else if (this.sortMode === 'slot') {
+      entries.sort((a, b) => slotRank(a) - slotRank(b) || RARITY_RANK[b.item.rarity] - RARITY_RANK[a.item.rarity] || newest(a, b));
+    } else {
+      entries.sort(newest);
+    }
+    return entries;
+  }
+
+  /** Keeps the cursor on the same item when the list reorders (sort change, craft that bumps
+   * rarity, equip swap) instead of staying on the same index. */
+  private syncSelection(entries: BagEntry[]) {
+    const idx = entries.findIndex((e) => e.item.id === this.selectedId);
+    this.selected = idx >= 0 ? idx : Math.max(0, Math.min(this.selected, entries.length - 1));
+  }
+
+  private equippedCounterpart(entry: BagEntry): BagEntry | null {
+    const player = this.previous.player;
+    if (entry.kind === 'weapon') {
+      const w = player.inventory.find((i) => i.id === player.equippedItemId);
+      return w ? { kind: 'weapon', item: w } : null;
+    }
+    const a = player.equipment[entry.item.slot];
+    return a ? { kind: 'armor', item: a } : null;
+  }
+
+  private bulkSalvage(entries: BagEntry[]): string {
+    const player = this.previous.player;
+    const limit = RARITY_RANK[this.bulkThreshold];
+    const before = { ...player.materials };
+    let count = 0;
+    for (const e of entries) {
+      if (this.isEquipped(e) || RARITY_RANK[e.item.rarity] > limit || !player.canSalvage(e.item.id)) continue;
+      player.salvageItem(e.item.id);
+      count++;
+    }
+    if (count === 0) return `Nothing to salvage at ${this.bulkThreshold} or below`;
+    const gains = [
+      ['scrap', 'Scrap'],
+      ['essence', 'Essence'],
+      ['core', 'Core'],
+    ]
+      .map(([k, label]) => ({ n: player.materials[k as 'scrap'] - before[k as 'scrap'], label }))
+      .filter((g) => g.n > 0)
+      .map((g) => `+${g.n} ${g.label}`);
+    return `Salvaged ${count} (${this.bulkThreshold} or below): ${gains.join(' ') || 'nothing'}`;
   }
 
   private isEquipped(entry: BagEntry): boolean {
@@ -68,23 +155,41 @@ export class InventoryScene implements Scene {
     }
     if (entries.length === 0) return;
 
+    this.syncSelection(entries);
     if (input.wasJustPressed('ArrowDown') || input.wasJustPressed('KeyS')) {
       this.selected = (this.selected + 1) % entries.length;
     }
     if (input.wasJustPressed('ArrowUp') || input.wasJustPressed('KeyW')) {
       this.selected = (this.selected - 1 + entries.length) % entries.length;
     }
-    this.selected = Math.min(this.selected, entries.length - 1);
     const entry = entries[this.selected];
+    this.selectedId = entry.item.id;
 
+    if (input.wasJustPressed('KeyV')) {
+      this.sortMode = SORT_ORDER[(SORT_ORDER.indexOf(this.sortMode) + 1) % SORT_ORDER.length];
+      this.show(`Sorted by ${SORT_LABEL[this.sortMode]}`);
+    }
     if (input.wasConfirmPressed()) {
       if (entry.kind === 'weapon') this.previous.player.equip(entry.item.id);
       else this.previous.player.equipArmor(entry.item.id);
-      this.selected = Math.min(this.selected, this.bagEntries().length - 1);
     }
-    if (input.wasJustPressed('Delete') || input.wasJustPressed('KeyX')) {
-      this.previous.player.salvageItem(entry.item.id);
-      this.selected = Math.max(0, this.selected - 1);
+    const shift = input.isDown('ShiftLeft', 'ShiftRight');
+    if (shift && input.wasJustPressed('KeyX')) {
+      this.bulkThreshold = BULK_THRESHOLDS[(BULK_THRESHOLDS.indexOf(this.bulkThreshold) + 1) % BULK_THRESHOLDS.length];
+      this.show(`Bulk salvage threshold: ${this.bulkThreshold} or below`);
+    } else if (input.wasJustPressed('Delete') || input.wasJustPressed('KeyX')) {
+      if (this.previous.player.canSalvage(entry.item.id)) {
+        this.previous.player.salvageItem(entry.item.id);
+        const neighbour = entries[Math.max(0, this.selected - 1)];
+        this.selectedId = neighbour.item.id;
+      }
+    }
+    if (input.wasJustPressed('KeyC')) {
+      this.show(this.bulkSalvage(entries));
+      const remaining = this.bagEntries();
+      if (!remaining.some((e) => e.item.id === this.selectedId)) {
+        this.selectedId = remaining[Math.min(this.selected, remaining.length - 1)]?.item.id ?? '';
+      }
     }
     if (entry.item.id !== this.cursorItemId) {
       this.cursorItemId = entry.item.id;
@@ -190,9 +295,6 @@ export class InventoryScene implements Scene {
     const statsTop = materialsY + 24;
     ctx.font = 'bold 14px system-ui, sans-serif';
     ctx.fillStyle = '#c9a84c';
-    ctx.fillText('Stats', statsX, statsTop);
-    ctx.font = '13px system-ui, sans-serif';
-    ctx.fillStyle = '#f5e6c8';
     const stats = [
       `Level: ${player.level}`,
       `Attack: ${player.attackDamage}`,
@@ -208,13 +310,23 @@ export class InventoryScene implements Scene {
       `Cooldown reduction: ${Math.round(player.cooldownReduction * 100)}%`,
       `Talent pts: ${player.talentPoints}`,
     ];
-    stats.forEach((line, i) => ctx.fillText(line, statsX, statsTop + 24 + i * 19));
+    const entries = this.bagEntries();
+    this.syncSelection(entries);
+    const focused = entries[this.selected];
+    const counterpart = focused && !this.isEquipped(focused) ? this.equippedCounterpart(focused) : null;
+    if (focused && counterpart) {
+      this.renderCompare(ctx, focused, counterpart, statsX, statsTop);
+    } else {
+      ctx.fillText('Stats', statsX, statsTop);
+      ctx.font = '13px system-ui, sans-serif';
+      ctx.fillStyle = '#f5e6c8';
+      stats.forEach((line, i) => ctx.fillText(line, statsX, statsTop + 24 + i * 19));
+    }
 
     // --- Bag list (left side), windowed so it stays on-screen regardless of size ---
     const listX = panelX + 20;
     const listY = statsTop;
     const listWidth = panelW - 230;
-    const entries = this.bagEntries();
     const visibleRows = Math.max(1, Math.min(MAX_VISIBLE_ROWS, Math.floor((panelH - LIST_TOP_OFFSET - FOOTER_HEIGHT) / ROW_HEIGHT)));
 
     if (entries.length === 0) {
@@ -298,14 +410,62 @@ export class InventoryScene implements Scene {
     const selectedEntry = entries[Math.min(this.selected, entries.length - 1)];
     if (selectedEntry) this.renderCraftFooter(ctx, selectedEntry, panelX + 20, panelY + panelH);
 
-    ctx.font = '12px system-ui, sans-serif';
+    ctx.font = '11px system-ui, sans-serif';
     ctx.fillStyle = '#8a7a9a';
     ctx.textAlign = 'center';
     ctx.fillText(
-      'W/S select - Enter equip - X salvage - Q E R T F craft - Z undo - Left/Right pick affix - I/Esc close',
+      `W/S select - Enter equip - X salvage - V sort: ${SORT_LABEL[this.sortMode]} - C bulk salvage <= ${this.bulkThreshold} (Shift+X changes)`,
       panelX + panelW / 2,
-      panelY + panelH - 14,
+      panelY + panelH - 28,
     );
+    ctx.fillText(
+      'Q E R T F craft - Z undo - Left/Right pick affix - I/Esc close',
+      panelX + panelW / 2,
+      panelY + panelH - 13,
+    );
+  }
+
+  /** Text-only stat comparison of the selected (unequipped) item against what's in its slot. */
+  private renderCompare(ctx: CanvasRenderingContext2D, entry: BagEntry, equipped: BagEntry, x: number, top: number) {
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 14px system-ui, sans-serif';
+    ctx.fillStyle = '#c9a84c';
+    ctx.fillText('vs. Equipped', x, top);
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillStyle = RARITY_COLOR[equipped.item.rarity];
+    ctx.fillText(equipped.item.name, x, top + 17);
+
+    const rows: Array<{ label: string; cur: number; next: number }> = [
+      entry.kind === 'weapon' && equipped.kind === 'weapon'
+        ? { label: 'Base dmg', cur: equipped.item.bonusDamage, next: entry.item.bonusDamage }
+        : entry.kind === 'armor' && equipped.kind === 'armor'
+          ? { label: 'Base armor', cur: equipped.item.armorValue, next: entry.item.armorValue }
+          : { label: '', cur: 0, next: 0 },
+    ];
+    for (const stat of Object.keys(AFFIX_COMPARE_LABEL) as AffixStat[]) {
+      const cur = affixTotal(equipped.item.affixes, stat);
+      const next = affixTotal(entry.item.affixes, stat);
+      if (cur !== 0 || next !== 0) rows.push({ label: AFFIX_COMPARE_LABEL[stat], cur, next });
+    }
+
+    ctx.font = '12px system-ui, sans-serif';
+    let y = top + 40;
+    for (const row of rows) {
+      if (!row.label) continue;
+      const delta = row.next - row.cur;
+      ctx.fillStyle = delta > 0 ? '#6fe08f' : delta < 0 ? '#ff6b6b' : '#a89bc2';
+      const sign = delta > 0 ? '+' : '';
+      ctx.fillText(row.label, x, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${row.cur} > ${row.next} (${sign}${delta})`, x + 182, y);
+      ctx.textAlign = 'left';
+      y += 17;
+    }
+    if (entry.item.mythicEffect || equipped.item.mythicEffect) {
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.fillStyle = RARITY_COLOR.mythic;
+      ctx.fillText(entry.item.mythicEffect ? 'Has a Mythic proc' : 'Loses the Mythic proc', x, y + 4);
+    }
   }
 
   private renderCraftFooter(ctx: CanvasRenderingContext2D, entry: BagEntry, x: number, panelBottom: number) {

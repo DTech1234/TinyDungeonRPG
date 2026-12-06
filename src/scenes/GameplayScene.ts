@@ -292,6 +292,9 @@ export class GameplayScene implements Scene {
       return;
     }
 
+    Pickup.showAllLabels = this.game.input.isDown('AltLeft', 'AltRight');
+    this.layoutPickupLabels();
+
     const click = this.game.input.consumeClick();
     if (click) {
       const world = this.camera.screenToWorld(click.x, click.y);
@@ -550,6 +553,7 @@ export class GameplayScene implements Scene {
       const color = pickup.loot.rarity === 'mythic' ? '#ff3df0' : '#ff6b35';
       this.particles.burst(col, row, 30, color, { speed: 3.5, life: 0.8, size: 6, gravity: -2 });
       this.camera.shake(4, 0.2);
+      SFX.rareDrop(pickup.loot.rarity === 'mythic');
     }
   }
 
@@ -569,7 +573,23 @@ export class GameplayScene implements Scene {
     const quality = rarity === 'legendary' || rarity === 'mythic' ? 0.85 + Math.random() * 0.15 : undefined;
     const affixes = rollAffixes(affixCount, depthMult, quality);
     const mythicEffect = rarity === 'mythic' ? rollMythicEffect() : undefined;
-    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect });
+    const prefix = rarity === 'mythic' ? 'Mythic ' : rarity === 'legendary' ? 'Ancient ' : '';
+    const armorSlot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === kind);
+    const baseName = armorSlot ? ARMOR_SLOT_BASE_NAME[armorSlot] : kind === 'ruby_blade' ? 'Ruby Blade' : 'Iron Sword';
+    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect, name: prefix + baseName });
+  }
+
+  /** Stacks the labels of item drops lying close together so their plates don't overlap. */
+  private layoutPickupLabels() {
+    for (let i = 0; i < this.pickups.length; i++) {
+      const a = this.pickups[i];
+      a.labelStack = 0;
+      if (!a.loot) continue;
+      for (let j = 0; j < i; j++) {
+        const b = this.pickups[j];
+        if (b.loot && Math.abs(a.col - b.col) < 2.2 && Math.abs(a.row - b.row) < 0.5) a.labelStack++;
+      }
+    }
   }
 
   private collectPickup(pickup: Pickup) {
@@ -626,6 +646,7 @@ export class GameplayScene implements Scene {
     ];
     drawables.sort((a, b) => a.row - b.row);
     for (const d of drawables) d.render(ctx, this.camera);
+    for (const pickup of this.pickups) pickup.renderLabel(ctx, this.camera);
 
     this.particles.render(ctx, this.camera);
     for (const dn of this.damageNumbers) dn.render(ctx, this.camera);
