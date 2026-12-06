@@ -13,8 +13,10 @@ The mechanics above were all in place, but the game still read as a prototype, n
 3. **DONE** — Level dressing & hazards: columns (solid obstacles), wall banners, animated fountains (one-time full heal per floor visit, gated to "great hall" rooms), floor-spike traps (a real damage hazard with a telegraphed safe/armed animation cycle, in corridors and room interiors), skull floor decals, and a code-driven torch-flicker ambient light effect (no new art).
 4. **DONE** — Wayfinding, corridors & balance: a BFS-computed yellow banner trail guiding to the stairs, corridors rebuilt as a minimum-spanning-tree + ~15% extra loop edges (not a random chain), enemy health/damage switched from linear to compounding depth scaling with a soft-capped talent tail.
 5. **DONE** — Boss fight: every 5th floor (5, 10, 15...) forces a sealed "great hall" arena with a 2-phase boss (Big Demon / Big Zombie, alternating by depth) — telegraphed ground-slam/charge/volley attacks, a phase-2 speed/attack-speed buff at 50% HP, guaranteed legendary-or-better loot + XP lump on death.
-6. **NEXT** — Audio pass — music + layered SFX.
-7. UI/visual polish — real icon art, a custom font, intentional-looking menus instead of hand-drawn canvas rectangles.
+6. **DONE** — Crafting that never dead-ends (unplanned, from user feedback that materials became useless once items hit the Empower cap): five actions (Empower, Reroll Affix, Reforge, Ascend up to Mythic, Deepen to current floor), one-step undo for rerolls, and a third material "Core" from elites/bosses/Mythic salvage. Spec: `docs/milestone-crafting.md`.
+7. **Still open from the same feedback** — inventory management (compare/sort/bulk salvage), real item + skill icons (armor-icon packs vetted: Kyrise CC-BY 4.0 + Shade CC0 are the best fits), elite presentation (replace the translucent square). Persistence/save is the next big progression gap.
+8. Audio pass — music + layered SFX.
+9. UI/visual polish — real icon art, a custom font, intentional-looking menus instead of hand-drawn canvas rectangles.
 
 Treat new requests as the **Development Loop** below, not onboarding.
 

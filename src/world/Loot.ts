@@ -32,6 +32,11 @@ export function rollMythicEffect(): MythicEffectId {
   return MYTHIC_EFFECTS[Math.floor(Math.random() * MYTHIC_EFFECTS.length)];
 }
 
+export function rollOtherMythicEffect(current: MythicEffectId | undefined): MythicEffectId {
+  const options = MYTHIC_EFFECTS.filter((e) => e !== current);
+  return options[Math.floor(Math.random() * options.length)];
+}
+
 const AFFIX_POOL: { stat: AffixStat; min: number; max: number }[] = [
   { stat: 'crit', min: 3, max: 10 },
   { stat: 'critDamage', min: 10, max: 30 },
@@ -66,19 +71,26 @@ export function affixLabel(a: Affix): string {
 
 /** Scrap/Essence yielded when salvaging an unwanted item - the core "old stuff is useless"
  * fix: every item is worth something, even a plain common one. */
-export function salvageYield(rarity: Rarity): { scrap: number; essence: number } {
+export function salvageYield(rarity: Rarity): { scrap: number; essence: number; core: number } {
   switch (rarity) {
     case 'common':
-      return { scrap: 1, essence: 0 };
+      return { scrap: 1, essence: 0, core: 0 };
     case 'magic':
-      return { scrap: 2, essence: Math.random() < 0.15 ? 1 : 0 };
+      return { scrap: 2, essence: Math.random() < 0.15 ? 1 : 0, core: 0 };
     case 'rare':
-      return { scrap: 3, essence: Math.random() < 0.4 ? 1 : 0 };
+      return { scrap: 3, essence: Math.random() < 0.4 ? 1 : 0, core: 0 };
     case 'legendary':
-      return { scrap: 5, essence: 1 };
+      return { scrap: 5, essence: 1, core: 0 };
     case 'mythic':
-      return { scrap: 8, essence: 2 };
+      return { scrap: 8, essence: 2, core: 1 };
   }
+}
+
+export const ELITE_ESSENCE_CHANCE = 0.5;
+export const ELITE_CORE_CHANCE = 0.08;
+export const BOSS_ESSENCE_REWARD = 3;
+export function bossCoreReward(depth: number): number {
+  return 3 + Math.floor(depth / 5);
 }
 
 /** Scrap/essence cost to add the Nth affix to an item via the Empower upgrade (n = affixes
@@ -100,21 +112,49 @@ export function depthMultiplier(depth: number): number {
  * the roll lands before scaling - omit it for a uniform random roll, or pin it near 1 for
  * a legendary's guaranteed-high rolls.
  */
-export function rollAffixes(count: number, depthMult: number, quality?: number): Affix[] {
-  const pool = [...AFFIX_POOL];
+export function rollAffixes(count: number, depthMult: number, quality?: number, exclude: AffixStat[] = []): Affix[] {
+  const pool = AFFIX_POOL.filter((d) => !exclude.includes(d.stat));
   const result: Affix[] = [];
   for (let i = 0; i < count && pool.length > 0; i++) {
     const idx = Math.floor(Math.random() * pool.length);
     const def = pool.splice(idx, 1)[0];
-    const t = quality ?? Math.random();
-    const base = def.min + t * (def.max - def.min);
-    const value = Math.max(1, Math.round(base * depthMult));
-    result.push({ stat: def.stat, value });
+    result.push({ stat: def.stat, value: rollAffixValue(def.stat, depthMult, quality) });
   }
   return result;
 }
 
-const MYTHIC_MIN_DEPTH = 6;
+function affixDef(stat: AffixStat) {
+  return AFFIX_POOL.find((d) => d.stat === stat)!;
+}
+
+/** Rolls one affix value for a known stat; `quality` (0-1) pins where in the base range it lands. */
+export function rollAffixValue(stat: AffixStat, depthMult: number, quality?: number): number {
+  const def = affixDef(stat);
+  const t = quality ?? Math.random();
+  return Math.max(1, Math.round((def.min + t * (def.max - def.min)) * depthMult));
+}
+
+/** Quality used by legendary/mythic rolls: always in the top 15% of the range. */
+export function topQuality(): number {
+  return 0.85 + Math.random() * 0.15;
+}
+
+/** The lowest value a legendary-quality (0.85) roll of this stat can have at this depth multiplier. */
+export function topTierFloor(stat: AffixStat, depthMult: number): number {
+  return rollAffixValue(stat, depthMult, 0.85);
+}
+
+/** A single stored snapshot of a craftable item, so Reroll/Reforge can be flipped back (Z). */
+export interface ItemSnapshot {
+  affixes: Affix[];
+  mythicEffect?: MythicEffectId;
+  base: number;
+  rarity: Rarity;
+  name: string;
+  depth: number;
+}
+
+export const MYTHIC_MIN_DEPTH = 6;
 
 /** ARPG-standard odds: most drops are plain, magic/rare are progressively rarer, a small
  * depth-growing chance of a legendary with guaranteed top-tier affix rolls - and, past depth 6,

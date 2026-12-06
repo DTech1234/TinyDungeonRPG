@@ -1,4 +1,4 @@
-import type { Affix, MythicEffectId } from '../world/Loot';
+import type { Affix, MythicEffectId, ItemSnapshot } from '../world/Loot';
 import type { Rarity } from '../core/UiPanel';
 
 export type ArmorSlot = 'helmet' | 'chest' | 'gloves' | 'boots';
@@ -11,6 +11,9 @@ export interface ArmorItem {
   affixes: Affix[];
   rarity: Rarity;
   mythicEffect?: MythicEffectId;
+  depth: number;
+  crafts: number;
+  undo?: ItemSnapshot;
 }
 
 export const ARMOR_SLOTS: ArmorSlot[] = ['helmet', 'chest', 'gloves', 'boots'];

@@ -35,7 +35,16 @@ import { drawContained } from '../core/renderUtils';
 import { drawOrb, drawAbilitySlot, AbilityIcons, type AbilityShapeIcon } from '../core/Hud';
 import { ParticleSystem } from '../core/Particles';
 import { SFX } from '../core/Audio';
-import { rollAffixes, rollRarity, depthMultiplier, rollMythicEffect } from '../world/Loot';
+import {
+  rollAffixes,
+  rollRarity,
+  depthMultiplier,
+  rollMythicEffect,
+  ELITE_ESSENCE_CHANCE,
+  ELITE_CORE_CHANCE,
+  BOSS_ESSENCE_REWARD,
+  bossCoreReward,
+} from '../world/Loot';
 import { buildSpawnBlueprints, eliteChance, type SpawnBlueprint } from '../world/Encounters';
 import {
   isBossFloor,
@@ -299,6 +308,14 @@ export class GameplayScene implements Scene {
       this.damageNumbers.push(new DamageNumber(col, row, amount, color));
     };
 
+    const grantMaterial = (col: number, row: number, type: 'essence' | 'core', amount: number, rowOffset: number) => {
+      this.player.materials[type] += amount;
+      const color = type === 'core' ? '#ffd54a' : '#7fd8ff';
+      const label = type === 'core' ? 'Core' : 'Essence';
+      this.damageNumbers.push(new DamageNumber(col, row + rowOffset, `+${amount} ${label}${type === 'core' && amount > 1 ? 's' : ''}`, color));
+      this.particles.burst(col, row, 8, color, { speed: 2.4, life: 0.5, size: 4, gravity: -1.5 });
+    };
+
     const onPlayerHit = (col: number, row: number, amount: number, isCrit?: boolean) => {
       spawnDamageNumber(col, row, amount, isCrit ? '#ff8a3d' : '#ffe082');
       this.particles.burst(col, row, isCrit ? 10 : 5, isCrit ? '#ffd54f' : '#ffe9b0', {
@@ -400,6 +417,8 @@ export class GameplayScene implements Scene {
         // Boss reward (Part 5 of the spec): the same forced-drop path an Elite kill already uses,
         // plus a rarity floor raised to at least legendary.
         this.maybeDropLoot(boss.col, boss.row, true, true);
+        grantMaterial(boss.col, boss.row, 'essence', BOSS_ESSENCE_REWARD, -0.6);
+        grantMaterial(boss.col, boss.row, 'core', bossCoreReward(this.depth), -1.2);
       }
     }
 
@@ -448,6 +467,10 @@ export class GameplayScene implements Scene {
             this.camera.shake(7, 0.2);
           }
 
+          if (enemy.elite) {
+            if (Math.random() < ELITE_ESSENCE_CHANCE) grantMaterial(enemy.col, enemy.row, 'essence', 1, -0.5);
+            if (Math.random() < ELITE_CORE_CHANCE) grantMaterial(enemy.col, enemy.row, 'core', 1, -1);
+          }
           this.maybeDropLoot(enemy.col, enemy.row, !!enemy.elite);
           enemy.xpReward = 0;
           sp.timer = sp.config.respawnTime;
@@ -561,15 +584,15 @@ export class GameplayScene implements Scene {
       this.player.heal(POTION_HEAL * (this.modifier.potionHealMult ?? 1));
     } else if (pickup.kind === 'iron_sword') {
       const bonus = Math.round(6 * depthMult * rarityMult);
-      this.player.addWeapon('iron', `${namePrefix}Iron Sword`, bonus, affixes, rarity, mythicEffect);
+      this.player.addWeapon('iron', `${namePrefix}Iron Sword`, bonus, affixes, rarity, mythicEffect, this.depth);
     } else if (pickup.kind === 'ruby_blade') {
       const bonus = Math.round(14 * depthMult * rarityMult);
-      this.player.addWeapon('ruby', `${namePrefix}Ruby Blade`, bonus, affixes, rarity, mythicEffect);
+      this.player.addWeapon('ruby', `${namePrefix}Ruby Blade`, bonus, affixes, rarity, mythicEffect, this.depth);
     } else {
       const slot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === pickup.kind);
       if (!slot) return;
       const armorValue = Math.round(ARMOR_SLOT_BASE_VALUE[slot] * depthMult * rarityMult);
-      this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect);
+      this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect, this.depth);
     }
   }
 

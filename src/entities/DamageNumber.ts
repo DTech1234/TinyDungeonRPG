@@ -10,10 +10,10 @@ export class DamageNumber {
   private color: string;
   private age = 0;
 
-  constructor(col: number, row: number, amount: number, color = '#ffe082') {
+  constructor(col: number, row: number, amount: number | string, color = '#ffe082') {
     this.col = col;
     this.row = row;
-    this.text = String(Math.round(amount));
+    this.text = typeof amount === 'string' ? amount : String(Math.round(amount));
     this.color = color;
   }
 

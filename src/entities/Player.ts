@@ -6,8 +6,21 @@ import type { AbilitySlot } from '../core/InputManager';
 import type { Camera } from '../core/Camera';
 import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
 import { SFX } from '../core/Audio';
-import type { Affix, AffixStat, MythicEffectId } from '../world/Loot';
-import { salvageYield, empowerCost } from '../world/Loot';
+import type { Affix, AffixStat, MythicEffectId, ItemSnapshot } from '../world/Loot';
+import {
+  salvageYield,
+  empowerCost,
+  rollAffixes,
+  rollAffixValue,
+  topQuality,
+  topTierFloor,
+  depthMultiplier,
+  rollMythicEffect,
+  rollOtherMythicEffect,
+  affixLabel,
+  MYTHIC_EFFECT_LABEL,
+  MYTHIC_MIN_DEPTH,
+} from '../world/Loot';
 import type { Rarity } from '../core/UiPanel';
 import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot } from './Equipment';
 import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef } from './Classes';
@@ -37,6 +50,27 @@ export interface InventoryItem {
   affixes: Affix[];
   rarity: Rarity;
   mythicEffect?: MythicEffectId;
+  depth: number;
+  crafts: number;
+  undo?: ItemSnapshot;
+}
+
+export type CraftAction = 'reroll' | 'rerollProc' | 'reforge' | 'ascend' | 'deepen';
+export interface MaterialCost {
+  scrap: number;
+  essence: number;
+  core: number;
+}
+
+type CraftItem = InventoryItem | ArmorItem;
+
+const RARITY_ORDER: Rarity[] = ['common', 'magic', 'rare', 'legendary', 'mythic'];
+const RARITY_MULT: Record<Rarity, number> = { common: 1, magic: 1, rare: 1, legendary: 1.3, mythic: 1.5 };
+const RARITY_PREFIX: Record<Rarity, string> = { common: '', magic: '', rare: '', legendary: 'Ancient ', mythic: 'Mythic ' };
+const DEEPEN_RARITY_FACTOR: Record<Rarity, number> = { common: 1, magic: 1, rare: 1.5, legendary: 2, mythic: 3 };
+
+function capitalize(s: string) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 export type TalentBranch = 'offense' | 'defense' | 'utility';
@@ -65,7 +99,7 @@ export class Player extends Entity {
   readonly classDef: ClassDef;
 
   inventory: InventoryItem[] = [
-    { id: 'starter-dagger', tier: 'dagger', name: 'Dagger', bonusDamage: 0, affixes: [], rarity: 'common' },
+    { id: 'starter-dagger', tier: 'dagger', name: 'Dagger', bonusDamage: 0, affixes: [], rarity: 'common', depth: 1, crafts: 0 },
   ];
   equippedItemId = 'starter-dagger';
 
@@ -74,7 +108,7 @@ export class Player extends Entity {
 
   /** Crafting currency, earned only by salvaging unwanted items - every drop is worth
    * something, even a plain common one that'll never get equipped. */
-  materials = { scrap: 0, essence: 0 };
+  materials = { scrap: 0, essence: 0, core: 0 };
 
   talentPoints = 0;
   talentRanks: Record<TalentBranch, number> = { offense: 0, defense: 0, utility: 0 };
@@ -615,8 +649,9 @@ export class Player extends Entity {
     affixes: Affix[] = [],
     rarity: Rarity = 'common',
     mythicEffect?: MythicEffectId,
+    depth = 1,
   ) {
-    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect });
+    this.inventory.push({ id: `item-${nextItemId++}`, tier, name, bonusDamage, affixes, rarity, mythicEffect, depth, crafts: 0 });
   }
 
   /** Adds a found armor piece to the bag - it does NOT auto-equip. */
@@ -627,8 +662,9 @@ export class Player extends Entity {
     affixes: Affix[] = [],
     rarity: Rarity = 'common',
     mythicEffect?: MythicEffectId,
+    depth = 1,
   ) {
-    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect });
+    this.armorItems.push({ id: `armor-${nextItemId++}`, slot, name, armorValue, affixes, rarity, mythicEffect, depth, crafts: 0 });
   }
 
   equip(itemId: string) {
@@ -659,9 +695,10 @@ export class Player extends Entity {
     const armor = this.armorItems.find((a) => a.id === itemId);
     const rarity = weapon?.rarity ?? armor?.rarity;
     if (!rarity) return;
-    const { scrap, essence } = salvageYield(rarity);
+    const { scrap, essence, core } = salvageYield(rarity);
     this.materials.scrap += scrap;
     this.materials.essence += essence;
+    this.materials.core += core;
     this.inventory = this.inventory.filter((i) => i.id !== itemId);
     this.armorItems = this.armorItems.filter((a) => a.id !== itemId);
   }
@@ -683,9 +720,177 @@ export class Player extends Entity {
     this.materials.scrap -= cost.scrap;
     this.materials.essence -= cost.essence;
     item.affixes.push(rollAffix());
+    item.undo = undefined;
   }
 
-  private findItem(itemId: string): { affixes: Affix[] } | undefined {
+  canAfford(cost: MaterialCost): boolean {
+    return (
+      this.materials.scrap >= cost.scrap && this.materials.essence >= cost.essence && this.materials.core >= cost.core
+    );
+  }
+
+  /** Cost of a crafting action on this item, or null when the action doesn't apply to it right now. */
+  craftCost(action: CraftAction, itemId: string, currentDepth: number): MaterialCost | null {
+    const item = this.findItem(itemId);
+    if (!item) return null;
+    const n = item.affixes.length;
+    switch (action) {
+      case 'reroll': {
+        if (n === 0) return null;
+        const mult = Math.min(3, 1 + 0.25 * item.crafts);
+        return { scrap: Math.ceil(8 * mult), essence: Math.ceil(1 * mult), core: 0 };
+      }
+      case 'rerollProc':
+        return item.mythicEffect ? { scrap: 10, essence: 2, core: 2 } : null;
+      case 'reforge':
+        return n > 0 ? { scrap: 6 + 2 * n, essence: 0, core: 0 } : null;
+      case 'ascend':
+        switch (item.rarity) {
+          case 'common':
+            return { scrap: 6, essence: 0, core: 0 };
+          case 'magic':
+            return { scrap: 12, essence: 1, core: 0 };
+          case 'rare':
+            return { scrap: 20, essence: 3, core: 1 };
+          case 'legendary':
+            return currentDepth >= MYTHIC_MIN_DEPTH ? { scrap: 30, essence: 6, core: 6 } : null;
+          case 'mythic':
+            return null;
+        }
+        return null;
+      case 'deepen': {
+        const levels = currentDepth - item.depth;
+        if (levels <= 0) return null;
+        const rf = DEEPEN_RARITY_FACTOR[item.rarity];
+        return { scrap: 2 * levels * rf, essence: Math.ceil((levels * rf) / 3), core: 0 };
+      }
+    }
+  }
+
+  /** Performs a crafting action and returns a short result line for the UI. `affixIndex` picks
+   * the line for a Reroll Affix. Spends materials only on success. */
+  craft(action: CraftAction, itemId: string, currentDepth: number, affixIndex = 0): string {
+    const item = this.findItem(itemId);
+    const cost = this.craftCost(action, itemId, currentDepth);
+    if (!item || !cost) return 'Not available for this item';
+    if (this.materials.scrap < cost.scrap) return 'Not enough Scrap';
+    if (this.materials.essence < cost.essence) return 'Not enough Essence';
+    if (this.materials.core < cost.core) return 'Not enough Cores';
+
+    const itemMult = depthMultiplier(item.depth);
+    const topTier = item.rarity === 'legendary' || item.rarity === 'mythic';
+    let result: string;
+
+    switch (action) {
+      case 'reroll': {
+        const index = Math.min(affixIndex, item.affixes.length - 1);
+        const old = item.affixes[index];
+        const fresh = rollAffixes(1, itemMult, topTier ? topQuality() : undefined, item.affixes.map((a) => a.stat))[0];
+        if (!fresh) return 'No other stat available';
+        item.undo = this.snapshot(item);
+        item.affixes[index] = fresh;
+        item.crafts++;
+        result = `Rerolled: ${affixLabel(old)} -> ${affixLabel(fresh)}`;
+        break;
+      }
+      case 'rerollProc': {
+        item.undo = this.snapshot(item);
+        const old = item.mythicEffect;
+        item.mythicEffect = rollOtherMythicEffect(old);
+        result = `Proc: ${old ? MYTHIC_EFFECT_LABEL[old].split(':')[0] : '?'} -> ${MYTHIC_EFFECT_LABEL[item.mythicEffect].split(':')[0]}`;
+        break;
+      }
+      case 'reforge': {
+        item.undo = this.snapshot(item);
+        item.affixes = item.affixes.map((a) => {
+          const q1 = topTier ? topQuality() : undefined;
+          const q2 = topTier ? topQuality() : undefined;
+          return { stat: a.stat, value: Math.max(rollAffixValue(a.stat, itemMult, q1), rollAffixValue(a.stat, itemMult, q2)) };
+        });
+        result = `Reforged: ${item.affixes.length} values (Z to restore)`;
+        break;
+      }
+      case 'ascend': {
+        item.undo = undefined;
+        const from = item.rarity;
+        const to = RARITY_ORDER[RARITY_ORDER.indexOf(from) + 1];
+        const targetCount = to === 'magic' ? 1 : to === 'rare' ? 3 : 4;
+        const missing = Math.max(0, targetCount - item.affixes.length);
+        const quality = to === 'legendary' ? topQuality() : undefined;
+        const existing = item.affixes.map((a) => a.stat);
+        if (to === 'legendary') {
+          item.affixes = item.affixes.map((a) => ({ stat: a.stat, value: Math.max(a.value, topTierFloor(a.stat, itemMult)) }));
+        }
+        item.affixes.push(...rollAffixes(missing, itemMult, quality, existing));
+        if (to === 'mythic') item.mythicEffect = rollMythicEffect();
+        this.setRarity(item, to);
+        result = `Ascended: ${capitalize(from)} -> ${capitalize(to)}!`;
+        break;
+      }
+      case 'deepen': {
+        item.undo = undefined;
+        const ratio = depthMultiplier(currentDepth) / itemMult;
+        item.affixes = item.affixes.map((a) => ({ stat: a.stat, value: Math.max(1, Math.round(a.value * ratio)) }));
+        const base = this.baseOf(item);
+        if (base > 0) this.setBase(item, Math.max(1, Math.round(base * ratio)));
+        item.depth = currentDepth;
+        result = `Deepened to depth ${currentDepth}: +${Math.round((ratio - 1) * 100)}% stats`;
+        break;
+      }
+    }
+
+    this.materials.scrap -= cost.scrap;
+    this.materials.essence -= cost.essence;
+    this.materials.core -= cost.core;
+    return result;
+  }
+
+  /** Swaps the item with its saved pre-craft state; the replaced state becomes the new undo, so
+   * pressing it again flips back. Materials are never refunded. */
+  restorePrevious(itemId: string): string {
+    const item = this.findItem(itemId);
+    if (!item?.undo) return 'Nothing to restore';
+    const current = this.snapshot(item);
+    const saved = item.undo;
+    item.affixes = saved.affixes;
+    item.mythicEffect = saved.mythicEffect;
+    this.setBase(item, saved.base);
+    item.rarity = saved.rarity;
+    item.name = saved.name;
+    item.depth = saved.depth;
+    item.undo = current;
+    return 'Restored previous version (Z to flip back)';
+  }
+
+  private baseOf(item: CraftItem): number {
+    return 'bonusDamage' in item ? item.bonusDamage : item.armorValue;
+  }
+
+  private setBase(item: CraftItem, value: number) {
+    if ('bonusDamage' in item) item.bonusDamage = value;
+    else item.armorValue = value;
+  }
+
+  private snapshot(item: CraftItem): ItemSnapshot {
+    return {
+      affixes: item.affixes.map((a) => ({ ...a })),
+      mythicEffect: item.mythicEffect,
+      base: this.baseOf(item),
+      rarity: item.rarity,
+      name: item.name,
+      depth: item.depth,
+    };
+  }
+
+  private setRarity(item: CraftItem, to: Rarity) {
+    const from = item.rarity;
+    this.setBase(item, Math.round((this.baseOf(item) * RARITY_MULT[to]) / RARITY_MULT[from]));
+    const bare = item.name.startsWith(RARITY_PREFIX[from]) ? item.name.slice(RARITY_PREFIX[from].length) : item.name;
+    item.name = RARITY_PREFIX[to] + bare;
+    item.rarity = to;
+  }
+
+  private findItem(itemId: string): CraftItem | undefined {
     return (
       this.inventory.find((i) => i.id === itemId) ??
       this.armorItems.find((a) => a.id === itemId) ??
