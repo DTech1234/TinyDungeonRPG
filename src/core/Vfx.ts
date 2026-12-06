@@ -48,11 +48,13 @@ interface Effect {
   draw: (ctx: CanvasRenderingContext2D, camera: Camera, t: number, age: number, view: View) => void;
 }
 
-const tintCache = new WeakMap<HTMLImageElement, Map<string, HTMLCanvasElement>>();
+const tintCache = new WeakMap<HTMLImageElement | HTMLCanvasElement, Map<string, HTMLCanvasElement>>();
 
 /** Flat-colour silhouette of a sprite, cached per (image, colour) - never re-built per frame. */
-function tinted(img: HTMLImageElement, color: string): HTMLCanvasElement | null {
-  if (!img.complete || img.naturalWidth === 0) return null;
+function tinted(img: HTMLImageElement | HTMLCanvasElement, color: string): HTMLCanvasElement | null {
+  const srcW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const srcH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  if ((img instanceof HTMLImageElement && !img.complete) || srcW === 0) return null;
   let byColor = tintCache.get(img);
   if (!byColor) {
     byColor = new Map();
@@ -61,8 +63,8 @@ function tinted(img: HTMLImageElement, color: string): HTMLCanvasElement | null 
   let canvas = byColor.get(color);
   if (!canvas) {
     canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
+    canvas.width = srcW;
+    canvas.height = srcH;
     const c = canvas.getContext('2d')!;
     c.drawImage(img, 0, 0);
     c.globalCompositeOperation = 'source-atop';
@@ -92,7 +94,7 @@ export interface SlashOptions {
 export interface GhostOptions {
   col: number;
   row: number;
-  img: HTMLImageElement;
+  img: HTMLImageElement | HTMLCanvasElement;
   flip: boolean;
   w: number;
   h: number;

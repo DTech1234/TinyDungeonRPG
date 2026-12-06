@@ -108,12 +108,16 @@ function stableHash(s: string): number {
  * humble -> fancy variant list; a stable hash picks within the window, so crafting a rarity
  * upgrade moves the same item to a fancier icon.
  */
-export function itemIcon(item: IconSubject, classId: ClassId): HTMLImageElement {
+export function itemIconVariant(item: IconSubject, classId: ClassId): number {
   const count = item.slot ? ARMOR_ICON_COUNTS[item.slot] : WEAPON_ICON_COUNTS[classId];
   const width = Math.max(1, Math.ceil(count / 3));
   const start = Math.round((RARITY_RANK[item.rarity] / 4) * (count - width));
   const hash = item.iconSeed !== undefined ? Math.imul(item.iconSeed, 2654435761) >>> 0 : stableHash(item.id);
-  const index = start + ((hash >>> 8) % width);
+  return start + ((hash >>> 8) % width);
+}
+
+export function itemIcon(item: IconSubject, classId: ClassId): HTMLImageElement {
+  const index = itemIconVariant(item, classId);
   return item.slot ? armorIcon(item.slot, index) : weaponIcon(classId, index);
 }
 

@@ -24,7 +24,7 @@ import {
 import type { Rarity } from '../core/UiPanel';
 import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot, type ItemMark } from './Equipment';
 import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef } from './Classes';
-import { PLAYER_ANIM } from '../core/Animation';
+import { getHeroFrames, heroFrame, heroGearFromEquipment, defaultAppearance, type Appearance, type HeroFrameSet } from '../core/HeroRenderer';
 import { itemIcon, skillIcon } from '../core/Icons';
 import { TILE_SIZE } from '../core/Grid';
 import {
@@ -224,9 +224,12 @@ export class Player extends Entity {
    * range and alive, matching the "click an enemy to walk up and attack it" request. */
   private attackTarget: Enemy | null = null;
 
-  constructor(col: number, row: number, classId: ClassId = 'paladin') {
+  readonly appearance: Appearance;
+
+  constructor(col: number, row: number, classId: ClassId = 'paladin', appearance?: Appearance) {
     super(col, row);
     this.classDef = CLASSES[classId];
+    this.appearance = appearance ?? defaultAppearance(classId);
     this.baseDamage = Math.round(6 * this.classDef.baseDamageMult);
     this.baseMaxHealth = Math.round(30 * this.classDef.baseHealthMult);
     this.health = this.maxHealth;
@@ -573,9 +576,14 @@ export class Player extends Entity {
     this.weaponCentered += (0 - this.weaponCentered) * k;
   }
 
-  private get currentFrame(): HTMLImageElement {
-    const anim = PLAYER_ANIM[this.classDef.id];
-    return this.hurtFlashTimer > 0 && anim.hit ? anim.hit.frames[0] : (this.isMoving ? anim.run : anim.idle).frameAt(this.animTimer);
+  /** Recolored frames for the current appearance + equipped helmet/chest/boots (cached; only rebuilt when that key changes). */
+  get heroFrames(): HeroFrameSet {
+    return getHeroFrames(this.appearance, heroGearFromEquipment(this.equipment, this.classDef.id));
+  }
+
+  private get currentFrame(): HTMLCanvasElement {
+    const state = this.hurtFlashTimer > 0 ? 'hit' : this.isMoving ? 'run' : 'idle';
+    return heroFrame(this.heroFrames, state, this.animTimer);
   }
 
   private startSpin(radiusTiles: number) {

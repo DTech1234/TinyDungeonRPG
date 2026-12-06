@@ -30,6 +30,7 @@ import { EnemyProjectile } from '../entities/EnemyProjectile';
 import { Trap } from '../entities/Trap';
 import { Fountain } from '../entities/Fountain';
 import { Sprites } from '../core/Sprites';
+import type { Appearance } from '../core/HeroRenderer';
 import { TILE_SIZE } from '../core/Grid';
 import { drawContained } from '../core/renderUtils';
 import { drawOrb, drawAbilitySlot } from '../core/Hud';
@@ -165,7 +166,7 @@ export class GameplayScene implements Scene {
   private doorsArmed = false;
   private bossDefeatedHandled = false;
 
-  constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin') {
+  constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin', appearance?: Appearance) {
     const onBossFloor = isBossFloor(depth);
     const { map, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors } = createDungeonMap(depth, onBossFloor);
     this.map = map;
@@ -193,7 +194,7 @@ export class GameplayScene implements Scene {
       carryPlayer.teleportTo(start.col, start.row);
       this.player = carryPlayer;
     } else {
-      this.player = new Player(start.col, start.row, classId);
+      this.player = new Player(start.col, start.row, classId, appearance);
     }
     this.player.vfx = this.vfx;
 

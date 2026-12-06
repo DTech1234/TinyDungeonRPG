@@ -4,7 +4,6 @@
  * see CREDITS.txt for the exact per-character frame mapping). Loaded via Vite's import.meta.glob
  * instead of one explicit import per frame, since each character has 4-9 frame files.
  */
-import type { ClassId } from '../entities/Classes';
 import type { EnemyKind } from '../entities/Enemy';
 
 const frameUrls = import.meta.glob('../assets/sprites/anim/*.png', {
@@ -52,23 +51,9 @@ export interface CharacterAnim {
   hit?: AnimationClip;
 }
 
-function playerAnim(name: string): CharacterAnim {
-  return {
-    idle: clip(`${name}_idle_anim`, 4),
-    run: clip(`${name}_run_anim`, 4),
-    hit: clip(`${name}_hit_anim`, 1),
-  };
-}
-
 function enemyAnim(name: string): CharacterAnim {
   return { idle: clip(`${name}_idle_anim`, 4), run: clip(`${name}_run_anim`, 4) };
 }
-
-export const PLAYER_ANIM: Record<ClassId, CharacterAnim> = {
-  paladin: playerAnim('knight_m'),
-  mage: playerAnim('wizzard_m'),
-  archer: playerAnim('elf_m'),
-};
 
 // necromancer ("ghost") has no idle/run split in the source pack - just one shared hover
 // cycle, reused for both idle and "moving" states (see CREDITS.txt).

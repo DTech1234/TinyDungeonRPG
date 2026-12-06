@@ -4,7 +4,7 @@ import type { GameplayScene } from './GameplayScene';
 import { Sprites } from '../core/Sprites';
 import { drawContained } from '../core/renderUtils';
 import { drawIcon, fitScale, itemIcon, type IconSubject } from '../core/Icons';
-import { PLAYER_ANIM } from '../core/Animation';
+import { heroFrame } from '../core/HeroRenderer';
 import { BAG_LIMIT, LOOT_FILTER_ORDER, type InventoryItem, type CraftAction, type MaterialCost, type LootFilter } from '../entities/Player';
 import { drawPanel, drawPanelTitle, RARITY_COLOR, type Rarity } from '../core/UiPanel';
 import {
@@ -839,13 +839,22 @@ export class InventoryScene implements Scene {
     // --- Paper doll
     if (ui.charRect) {
       const cr = ui.charRect;
-      const anim = PLAYER_ANIM[classId].idle.frameAt(performance.now() / 1000);
-      const scale = fitScale(anim, Math.min(cr.w, cr.h));
+      const frame = heroFrame(player.heroFrames, 'idle', performance.now() / 1000);
+      const scale = Math.max(1, Math.floor(Math.min(cr.w, cr.h) / frame.height));
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
       ctx.beginPath();
-      ctx.ellipse(cr.x + cr.w / 2, cr.y + cr.h / 2 + anim.naturalHeight * scale * 0.5 - 2, 22, 6, 0, 0, Math.PI * 2);
+      ctx.ellipse(cr.x + cr.w / 2, cr.y + cr.h / 2 + frame.height * scale * 0.5 - 2, 22, 6, 0, 0, Math.PI * 2);
       ctx.fill();
-      drawIcon(ctx, anim, cr.x + cr.w / 2, cr.y + cr.h / 2, scale);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        frame,
+        Math.round(cr.x + cr.w / 2 - (frame.width * scale) / 2),
+        Math.round(cr.y + cr.h / 2 - (frame.height * scale) / 2),
+        frame.width * scale,
+        frame.height * scale,
+      );
+      ctx.restore();
     }
     DOLL_SLOTS.forEach((slot, i) => {
       const r = ui.dollRects[i];

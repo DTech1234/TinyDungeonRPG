@@ -32,7 +32,6 @@ export interface AbilityDef {
 export interface ClassDef {
   id: ClassId;
   name: string;
-  sprite: HTMLImageElement;
   weaponIcon: HTMLImageElement;
   baseHealthMult: number;
   baseDamageMult: number;
@@ -43,7 +42,6 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   paladin: {
     id: 'paladin',
     name: 'Paladin',
-    sprite: Sprites.hero,
     weaponIcon: Sprites.swordIron,
     baseHealthMult: 1.25,
     baseDamageMult: 1,
@@ -92,7 +90,6 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   mage: {
     id: 'mage',
     name: 'Mage',
-    sprite: Sprites.heroMage,
     weaponIcon: Sprites.staff,
     baseHealthMult: 0.8,
     baseDamageMult: 1.15,
@@ -130,7 +127,6 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   archer: {
     id: 'archer',
     name: 'Archer',
-    sprite: Sprites.heroArcher,
     weaponIcon: Sprites.bow,
     baseHealthMult: 1,
     baseDamageMult: 1.1,

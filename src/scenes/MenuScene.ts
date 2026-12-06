@@ -1,7 +1,7 @@
 import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
-import { GameplayScene } from './GameplayScene';
-import { drawContained } from '../core/renderUtils';
+import { CreatorScene, sessionAppearanceFor } from './CreatorScene';
+import { getHeroFrames, heroFrame } from '../core/HeroRenderer';
 import { ICON_ATTRIBUTION } from '../core/Icons';
 import { CLASSES, type ClassId } from '../entities/Classes';
 
@@ -25,7 +25,7 @@ export class MenuScene implements Scene {
       this.selected = (this.selected + 1) % CLASS_ORDER.length;
     }
     if (input.wasConfirmPressed()) {
-      this.game.scenes.change(new GameplayScene(this.game, 1, undefined, CLASS_ORDER[this.selected]));
+      this.game.scenes.change(new CreatorScene(this.game, CLASS_ORDER[this.selected]));
     }
   }
 
@@ -66,7 +66,18 @@ export class MenuScene implements Scene {
       ctx.strokeRect(cardX, cardY, cardW, cardH);
 
       const iconBox = 64;
-      drawContained(ctx, def.sprite, cardX + cardW / 2 - iconBox / 2, cardY + 16, iconBox, iconBox);
+      const heroImg = heroFrame(getHeroFrames(sessionAppearanceFor(id), {}), 'idle', performance.now() / 1000);
+      const heroScale = Math.max(1, Math.floor(iconBox / heroImg.height));
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        heroImg,
+        Math.round(cardX + cardW / 2 - (heroImg.width * heroScale) / 2),
+        Math.round(cardY + 16 + (iconBox - heroImg.height * heroScale) / 2),
+        heroImg.width * heroScale,
+        heroImg.height * heroScale,
+      );
+      ctx.restore();
 
       ctx.font = 'bold 16px system-ui, sans-serif';
       ctx.fillStyle = isSelected ? '#ffe082' : '#d8cbe8';
@@ -81,7 +92,7 @@ export class MenuScene implements Scene {
 
     ctx.font = '18px system-ui, sans-serif';
     ctx.fillStyle = '#c9b8e0';
-    ctx.fillText('Left/Right: choose class - Space or Tap to Begin', w / 2, cardY + cardH + 40);
+    ctx.fillText('Left/Right: choose class - Space or Tap to Create your Hero', w / 2, cardY + cardH + 40);
 
     ctx.font = '13px system-ui, sans-serif';
     ctx.fillStyle = '#7a6d94';

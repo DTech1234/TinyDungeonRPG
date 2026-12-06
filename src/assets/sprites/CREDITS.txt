@@ -468,3 +468,25 @@ C:\Users\danie\AppData\Local\Temp\claude\s\018570701211\scratchpad\v13\final_con
 
 Considered and rejected for skill icons: Quintino Pixels "Free Pixel Art Skill Icons" (license stated only as
 "CC 1.0", ambiguous, .rar), kurai7 "40 Free Pixel RPG Skill Icons" (custom terms restricting redistribution).
+
+---
+
+Character creator (hero bodies + helmet overlays) - data in src/core/HeroPalettes.ts.
+
+1) Hero frames - src/assets/sprites/heroes/ - 0x72 "16x16 DungeonTileset II" v1.7, CC0 (public domain),
+   unmodified copies of the pack frames (16x28): {elf_m, elf_f, dwarf_m, dwarf_f, lizard_m, lizard_f,
+   wizzard_m, wizzard_f}_{idle_anim_f0..f3, run_anim_f0..f3, hit_anim_f0}.png (72 files). The runtime recolors
+   regions of these (region/shade tables in HeroPalettes.ts); the PNGs themselves are never edited.
+   Verified with region-colored debug sheets at 8x for every body and frame (not from memory).
+
+2) Helmet overlays - src/assets/sprites/heroes/helmets/helmet_1..6.png (12 px wide, 7-8 px tall) - drawn for
+   this project as pixel arrays on top of the DT2 outline color (#222222). Their fill colors are the palettes
+   of Kyrise's helmet icons (armor_helmet_1..6 = helmet_01a, 01b, 02b, 01c, 01d, 02e), so they are derived
+   from Kyrise's Free 16x16 RPG Icon Pack V1.3, CC BY 4.0 - ATTRIBUTION REQUIRED (the existing
+   ICON_ATTRIBUTION line in src/core/Icons.ts already covers it; keep showing it in the credits screen).
+   Checked in context on 8 bodies at 6x (idle/run/hit frames).
+
+3) Gear recolor ramps in HeroPalettes.ts: CHEST_LOOKS sampled from Shade's CC0 chest icons (armor_chest_1..6),
+   GLOVES_LOOKS / BOOTS_LOOKS sampled from the Kyrise CC BY 4.0 icons (same attribution as above). Where an
+   icon has fewer than 4 usable tones, one tone is a hand-interpolated neighbor: chest 1 (darkest), chest 3
+   (lightest), gloves/boots 2 and 4 (top highlight). CLOTHING/SKIN/HAIR presets use DT2's own palette colors.

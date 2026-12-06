@@ -2,7 +2,6 @@ import floorUrl from '../assets/sprites/floor.png';
 import pathUrl from '../assets/sprites/path.png';
 import wallUrl from '../assets/sprites/wall.png';
 import crateUrl from '../assets/sprites/crate.png';
-import heroUrl from '../assets/sprites/hero.png';
 import slimeUrl from '../assets/sprites/slime.png';
 import goblinUrl from '../assets/sprites/goblin.png';
 import demonUrl from '../assets/sprites/demon.png';
@@ -22,8 +21,6 @@ import batUrl from '../assets/sprites/bat.png';
 import ghostUrl from '../assets/sprites/ghost.png';
 import spiderUrl from '../assets/sprites/spider.png';
 import materialsPouchUrl from '../assets/sprites/materials-pouch.png';
-import heroMageUrl from '../assets/sprites/hero-mage.png';
-import heroArcherUrl from '../assets/sprites/hero-archer.png';
 import staffUrl from '../assets/sprites/staff.png';
 import bowUrl from '../assets/sprites/bow.png';
 import arrowUrl from '../assets/sprites/arrow.png';
@@ -39,7 +36,6 @@ export const Sprites = {
   path: image(pathUrl),
   wall: image(wallUrl),
   crate: image(crateUrl),
-  hero: image(heroUrl),
   slime: image(slimeUrl),
   goblin: image(goblinUrl),
   demon: image(demonUrl),
@@ -59,8 +55,6 @@ export const Sprites = {
   ghost: image(ghostUrl),
   spider: image(spiderUrl),
   materialsPouch: image(materialsPouchUrl),
-  heroMage: image(heroMageUrl),
-  heroArcher: image(heroArcherUrl),
   staff: image(staffUrl),
   bow: image(bowUrl),
   arrow: image(arrowUrl),
