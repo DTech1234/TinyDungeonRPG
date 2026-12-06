@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Hosting sub-path. '/' for Render/local; the GitHub Pages workflow sets
+  // BASE_PATH=/TinyDungeonRPG/ because Pages serves the game from that folder.
+  base: process.env.BASE_PATH || '/',
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
@@ -20,7 +23,9 @@ export default defineConfig({
         background_color: '#1a1326',
         display: 'standalone',
         orientation: 'any',
-        start_url: '/',
+        // Relative to the manifest, so it works at any hosting sub-path.
+        start_url: '.',
+        scope: '.',
         icons: [
           { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
