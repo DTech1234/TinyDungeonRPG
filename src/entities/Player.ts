@@ -25,6 +25,17 @@ import type { Rarity } from '../core/UiPanel';
 import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot } from './Equipment';
 import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef } from './Classes';
 import { PLAYER_ANIM } from '../core/Animation';
+import { itemIcon, skillIcon } from '../core/Icons';
+import { TILE_SIZE } from '../core/Grid';
+import {
+  HERO_BODY_DY,
+  DOME_RIPPLE_LIFE,
+  drawShieldDome,
+  easeOutCubic,
+  easeOutCubicInverse,
+  type DomeRipple,
+  type VfxSystem,
+} from '../core/Vfx';
 
 // Hero sprites are natively 16x28 (DungeonTilesetII) - scaled up, not stretched square.
 const SPRITE_SCALE = 2.6;
@@ -39,6 +50,24 @@ const BASE_XP_TO_LEVEL = 10;
 const BASE_CRIT_CHANCE = 0.05;
 const CRIT_MULTIPLIER = 1.6;
 const SPEED_TOGGLE_LOCKOUT = 1; // seconds before an off/on speed-toggle can flip again
+
+// --- Combat VFX tuning ---
+const TAU = Math.PI * 2;
+const SWING_TIME = 0.15; // basic-attack weapon arc
+const SWING_HALF_ARC = 1.08; // half of ~124 degrees
+const SPIN_TIME = 0.25; // Cleave 360
+const SPIN_DY = -12; // pixel offset of the spin/cleave ring centre from the world point (near the waist)
+const DASH_RENDER_TIME = 0.14; // visual glide from dash start to end (the move itself is instant)
+const DOME_RADIUS = 54;
+const DOME_FADE_TIME = 0.3;
+const ENEMY_BODY_DY = -16;
+
+function shortestAngleDiff(from: number, to: number): number {
+  let d = (to - from) % TAU;
+  if (d > Math.PI) d -= TAU;
+  if (d < -Math.PI) d += TAU;
+  return d;
+}
 
 export type WeaponTier = 'dagger' | 'iron' | 'ruby';
 
@@ -128,6 +157,8 @@ export class Player extends Entity {
   private attackFlashTimer = 0;
 
   private guardTimer = 0;
+  private guardAge = 0;
+  private guardVfx = false;
   private guardReduction = 0;
   private invulnerableTimer = 0;
   private abilityRingTimer = 0;
@@ -145,6 +176,21 @@ export class Player extends Entity {
   private isMoving = false;
   private lastSafeCol: number;
   private lastSafeRow: number;
+
+  /** Set by GameplayScene; all combat VFX go through it. Null (e.g. before the scene wires it) means no VFX. */
+  vfx: VfxSystem | null = null;
+  private swingTimer = 0;
+  private swingDir = 1;
+  private swingStart = 0;
+  private spinTimer = 0;
+  private spinDir = 1;
+  private spinStart = 0;
+  private spinRadiusPx = 0;
+  private weaponAngle = -Math.PI / 2;
+  private weaponCentered = 0;
+  private dashFrom: { col: number; row: number } | null = null;
+  private dashTimer = 0;
+  private domeRipples: DomeRipple[] = [];
 
   /** Click-to-move destination (cleared once reached, or once arrow keys/joystick are used). */
   private moveTarget: { col: number; row: number } | null = null;
@@ -410,6 +456,13 @@ export class Player extends Entity {
     this.speedToggleCooldownTimer = Math.max(0, this.speedToggleCooldownTimer - dt);
     this.hurtFlashTimer = Math.max(0, this.hurtFlashTimer - dt);
     this.animTimer += dt;
+    this.swingTimer = Math.max(0, this.swingTimer - dt);
+    this.spinTimer = Math.max(0, this.spinTimer - dt);
+    this.dashTimer = Math.max(0, this.dashTimer - dt);
+    if (this.guardTimer > 0) this.guardAge += dt;
+    for (const rp of this.domeRipples) rp.age += dt;
+    this.domeRipples = this.domeRipples.filter((rp) => rp.age < DOME_RIPPLE_LIFE);
+    this.updateWeaponPose(dt);
     for (const slot of ABILITY_SLOTS) {
       this.abilityCooldownTimers[slot] = Math.max(0, this.abilityCooldownTimers[slot] - dt);
     }
@@ -427,6 +480,7 @@ export class Player extends Entity {
       this.performAttack(enemies, onDamageDealt);
       this.attackCooldownTimer = effectiveAttackCooldown;
       this.attackFlashTimer = 0.12;
+      if (this.hasMeleeVfx) this.startSwing();
     }
 
     for (const slot of ABILITY_SLOTS) {
@@ -438,6 +492,146 @@ export class Player extends Entity {
       this.performAbility(slot, enemies, map, onDamageDealt, onSpawnProjectile);
       this.abilityCooldownTimers[slot] = def.cooldown * (1 - this.cooldownReduction);
     }
+  }
+
+  private get hasMeleeVfx(): boolean {
+    return !!this.vfx && this.classDef.id === 'paladin';
+  }
+
+  private get facingAngle(): number {
+    return Math.atan2(this.facing.y, this.facing.x);
+  }
+
+  private startSwing() {
+    this.swingDir = -this.swingDir;
+    this.swingStart = this.facingAngle - this.swingDir * SWING_HALF_ARC;
+    this.swingTimer = SWING_TIME;
+    this.vfx?.slash({
+      col: this.col,
+      row: this.row,
+      dy: HERO_BODY_DY,
+      start: this.swingStart,
+      sweep: this.swingDir * SWING_HALF_ARC * 2,
+      radius: 56,
+      thickness: 26,
+      duration: SWING_TIME,
+      fade: 0.12,
+    });
+  }
+
+  /** Picks where the held weapon points this frame: exact during a swing/spin, otherwise eased
+   * toward a resting pose (idle sway, run bob, lowered while the shield is up). */
+  private updateWeaponPose(dt: number) {
+    const side = this.facing.x < -0.1 ? -1 : 1;
+    if (this.spinTimer > 0) {
+      const t = 1 - this.spinTimer / SPIN_TIME;
+      this.weaponAngle = this.spinStart + this.spinDir * TAU * easeOutCubic(t);
+      this.weaponCentered = 1;
+      return;
+    }
+    if (this.swingTimer > 0) {
+      const t = 1 - this.swingTimer / SWING_TIME;
+      this.weaponAngle = this.swingStart + this.swingDir * SWING_HALF_ARC * 2 * easeOutCubic(t);
+      this.weaponCentered = 1;
+      return;
+    }
+    let target: number;
+    if (this.guardVfx && this.isBlocking) {
+      target = Math.PI / 2 - side * 0.6;
+    } else {
+      const sway = Math.sin(this.animTimer * 2.2) * 0.07 + (this.isMoving ? Math.sin(this.walkTimer * 10) * 0.14 : 0);
+      target = -Math.PI / 2 + side * 0.45 + sway;
+    }
+    const k = 1 - Math.exp(-dt * 18);
+    this.weaponAngle += shortestAngleDiff(this.weaponAngle, target) * k;
+    this.weaponCentered += (0 - this.weaponCentered) * k;
+  }
+
+  private get currentFrame(): HTMLImageElement {
+    const anim = PLAYER_ANIM[this.classDef.id];
+    return this.hurtFlashTimer > 0 && anim.hit ? anim.hit.frames[0] : (this.isMoving ? anim.run : anim.idle).frameAt(this.animTimer);
+  }
+
+  private startSpin(radiusTiles: number) {
+    this.spinDir = -this.swingDir;
+    this.swingDir = this.spinDir;
+    this.spinStart = this.facingAngle;
+    this.spinTimer = SPIN_TIME;
+    this.spinRadiusPx = radiusTiles * TILE_SIZE;
+    this.swingTimer = 0;
+    this.vfx?.slash({
+      col: this.col,
+      row: this.row,
+      dy: SPIN_DY,
+      start: this.spinStart,
+      sweep: this.spinDir * TAU,
+      radius: radiusTiles * TILE_SIZE,
+      thickness: 40,
+      duration: SPIN_TIME,
+      fade: 0.18,
+    });
+    this.vfx?.shake(3, 0.1);
+  }
+
+  /** Cleave sparks, staggered by the enemy's angle so they pop as the sweep reaches them. */
+  private cleaveHitVfx(enemy: Enemy, isCrit: boolean) {
+    const angle = Math.atan2(enemy.row - this.row, enemy.col - this.col);
+    const swept = ((((angle - this.spinStart) * this.spinDir) % TAU) + TAU) % TAU;
+    this.meleeHitVfx(enemy, isCrit, easeOutCubicInverse(swept / TAU) * SPIN_TIME, 0.04, 0.08);
+  }
+
+  /** Charge: pale-gold afterimages that appear as the glide passes them, dust, speed lines, and a bash on arrival. */
+  private chargeVfx(fromCol: number, fromRow: number) {
+    const vfx = this.vfx;
+    if (!vfx) return;
+    this.dashFrom = { col: fromCol, row: fromRow };
+    this.dashTimer = DASH_RENDER_TIME;
+    const dx = this.col - fromCol;
+    const dy = this.row - fromRow;
+    const dist = Math.hypot(dx, dy);
+    const dirX = dist > 0.01 ? dx / dist : this.facing.x;
+    const dirY = dist > 0.01 ? dy / dist : this.facing.y;
+    vfx.dust(fromCol, fromRow, dirX, dirY);
+    if (dist < 0.3) return;
+    vfx.speedStreaks(fromCol, fromRow, dirX, dirY, dist);
+    const img = this.currentFrame;
+    const flip = this.facing.x < -0.1;
+    const ghosts = 5;
+    for (let i = 0; i < ghosts; i++) {
+      const f = i / ghosts;
+      const col = fromCol + dx * f;
+      const row = fromRow + dy * f;
+      vfx.later(DASH_RENDER_TIME * easeOutCubicInverse(f), () => {
+        vfx.ghost({
+          col,
+          row,
+          img,
+          flip,
+          w: SPRITE_WIDTH,
+          h: SPRITE_HEIGHT,
+          feetDy: GROUND_OFFSET,
+          color: 'rgba(255,226,140,0.85)',
+          alpha: 0.6,
+          life: 0.2 + i * 0.03,
+        });
+      });
+    }
+    const endCol = this.col;
+    const endRow = this.row;
+    vfx.later(DASH_RENDER_TIME, () => {
+      vfx.shieldBash(endCol, endRow, dirX, dirY);
+      vfx.shake(3, 0.1);
+    });
+  }
+
+  private consecrationVfx(radiusTiles: number) {
+    const vfx = this.vfx;
+    if (!vfx) return;
+    vfx.glyph(this.col, this.row, radiusTiles);
+    vfx.pillar(this.col, this.row);
+    vfx.motes(this.col, this.row, radiusTiles);
+    vfx.tint(255, 205, 120, 0.16, 0.7);
+    vfx.shake(6, 0.25);
   }
 
   private rollDamage(): { amount: number; isCrit: boolean } {
@@ -463,12 +657,28 @@ export class Player extends Entity {
         this.applyLifesteal(amount);
         SFX.hit(isCrit);
         onDamageDealt?.(enemy.col, enemy.row, amount, isCrit);
+        if (this.hasMeleeVfx) this.meleeHitVfx(enemy, isCrit, SWING_TIME * 0.35, 0.05, 0.1);
         hitEnemies.add(enemy);
         if (isCrit && hasChainLightning) {
           this.chainLightning(enemy, enemies, hitEnemies, amount, onDamageDealt);
         }
       }
     }
+  }
+
+  /** Sparks + hit-stop + crit shake on an enemy struck by a melee swing, after `delay` seconds so
+   * they land where the weapon visibly is rather than at the start of the swing. */
+  private meleeHitVfx(enemy: Enemy, isCrit: boolean, delay: number, stop: number, critStop: number) {
+    const vfx = this.vfx;
+    if (!vfx) return;
+    const angle = Math.atan2(enemy.row - this.row, enemy.col - this.col);
+    const col = enemy.col;
+    const row = enemy.row;
+    vfx.later(delay, () => {
+      vfx.impact(col, row, ENEMY_BODY_DY, angle, isCrit);
+      vfx.requestHitStop(isCrit ? critStop : stop);
+      if (isCrit) vfx.shake(3, 0.1);
+    });
   }
 
   /** Mythic "Chain Lightning" proc - a crit arcs to nearby enemies the main swing didn't
@@ -515,14 +725,19 @@ export class Player extends Entity {
     const def = this.classDef.abilities.find((a) => a.slot === slot)!;
     const rank = this.abilityRanks[slot];
     const effect = def.effect;
+    const vfxId = this.vfx ? def.vfx : undefined;
 
     switch (effect.shape) {
       case 'dash': {
         const distance = effect.baseDistance + (rank - 1) * effect.perRankDistance;
-        SFX.dash();
+        const fromCol = this.col;
+        const fromRow = this.row;
+        if (vfxId === 'charge') SFX.whoosh();
+        else SFX.dash();
         this.performDash(map, distance);
         this.invulnerableTimer = effect.invulnTime;
-        this.abilityRingTimer = 0.25;
+        if (vfxId === 'charge') this.chargeVfx(fromCol, fromRow);
+        else this.abilityRingTimer = 0.25;
         break;
       }
       case 'guard': {
@@ -530,13 +745,23 @@ export class Player extends Entity {
         const reduction = effect.baseReduction + (rank - 1) * effect.perRankReduction;
         SFX.block();
         this.guardTimer = duration;
+        this.guardAge = 0;
+        this.guardVfx = vfxId === 'shieldWall';
         this.guardReduction = reduction;
         break;
       }
       case 'nova': {
         const dmgMult = effect.baseDamageMult + (rank - 1) * effect.perRankDamageMult;
-        this.abilityRingTimer = 0.3;
-        SFX.swing();
+        if (vfxId === 'cleave') {
+          SFX.swingHeavy();
+          this.startSpin(effect.radius);
+        } else if (vfxId === 'consecration') {
+          SFX.holyBell();
+          this.consecrationVfx(effect.radius);
+        } else {
+          this.abilityRingTimer = 0.3;
+          SFX.swing();
+        }
         for (const enemy of enemies) {
           if (!enemy.isAlive) continue;
           const dist = Math.hypot(enemy.col - this.col, enemy.row - this.row);
@@ -547,10 +772,18 @@ export class Player extends Entity {
           this.applyLifesteal(novaAmount);
           SFX.hit(isCrit);
           onDamageDealt?.(enemy.col, enemy.row, novaAmount, isCrit);
+          if (vfxId === 'cleave') this.cleaveHitVfx(enemy, isCrit);
+          else if (vfxId === 'consecration') this.meleeHitVfx(enemy, isCrit, 0.08 + (dist / effect.radius) * 0.2, 0.03, 0.06);
         }
         if (effect.baseHealPercent) {
           const healPercent = effect.baseHealPercent + (rank - 1) * (effect.perRankHealPercent ?? 0);
-          this.heal(this.maxHealth * healPercent);
+          const amount = this.maxHealth * healPercent;
+          const healed = Math.min(amount, this.maxHealth - this.health);
+          this.heal(amount);
+          if (vfxId === 'consecration') {
+            this.vfx?.healGlow(this);
+            if (healed >= 1) this.vfx?.floatText(this.col, this.row - 0.9, `+${Math.round(healed)}`, '#8be9a8');
+          }
         }
         break;
       }
@@ -627,15 +860,31 @@ export class Player extends Entity {
     const blockMult = this.isBlocking ? 1 - this.guardReduction : 1;
     const reduced = amount * (1 - this.damageReduction) * blockMult;
     this.health = Math.max(0, this.health - reduced);
-    this.hurtFlashTimer = 0.15;
+    const domeUp = this.guardVfx && this.isBlocking && !!this.vfx;
+    if (!domeUp) this.hurtFlashTimer = 0.15;
     if (fromCol !== undefined && fromRow !== undefined) {
       const dx = this.col - fromCol;
       const dy = this.row - fromRow;
       const dist = Math.hypot(dx, dy) || 1;
       this.knockbackX += (dx / dist) * 10;
       this.knockbackY += (dy / dist) * 10;
+      if (domeUp) this.domeHit(Math.atan2(-dy, -dx));
     }
-    SFX.playerHurt();
+    if (domeUp) SFX.blockHit();
+    else SFX.playerHurt();
+  }
+
+  /** A blow landed on the Shield Wall dome at `angle` (screen angle from the player toward the attacker). */
+  private domeHit(angle: number) {
+    this.domeRipples.push({ angle, age: 0 });
+    const reach = DOME_RADIUS / TILE_SIZE;
+    this.vfx?.impact(
+      this.col + Math.cos(angle) * reach,
+      this.row + Math.sin(angle) * reach,
+      HERO_BODY_DY,
+      angle,
+      false,
+    );
   }
 
   heal(amount: number) {
@@ -902,7 +1151,14 @@ export class Player extends Entity {
   }
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
-    const { x: baseX, y: baseY } = camera.worldToScreen(this.col, this.row);
+    let drawCol = this.col;
+    let drawRow = this.row;
+    if (this.dashFrom && this.dashTimer > 0) {
+      const remaining = 1 - easeOutCubic(1 - this.dashTimer / DASH_RENDER_TIME);
+      drawCol += (this.dashFrom.col - this.col) * remaining;
+      drawRow += (this.dashFrom.row - this.row) * remaining;
+    }
+    const { x: baseX, y: baseY } = camera.worldToScreen(drawCol, drawRow);
 
     const bob = this.isMoving ? Math.sin(this.walkTimer * 10) * 2 : 0;
     const lungeT = this.attackFlashTimer / 0.12;
@@ -912,7 +1168,7 @@ export class Player extends Entity {
     const feetY = baseY + this.knockbackY + lungeY + bob + GROUND_OFFSET;
     const bodyY = feetY - SPRITE_HEIGHT / 2;
 
-    if (this.attackFlashTimer > 0) {
+    if (this.attackFlashTimer > 0 && !this.hasMeleeVfx) {
       ctx.fillStyle = 'rgba(255, 224, 130, 0.55)';
       ctx.beginPath();
       ctx.arc(x, bodyY, SPRITE_WIDTH * 0.7, 0, Math.PI * 2);
@@ -923,7 +1179,15 @@ export class Player extends Entity {
       drawTelegraphRing(ctx, x, bodyY, SPRITE_WIDTH * 1.1, `rgba(140, 220, 255, ${this.abilityRingTimer / 0.3})`);
     }
 
-    if (this.isBlocking) {
+    const shieldUp = this.isBlocking && this.guardVfx && !!this.vfx;
+    if (shieldUp) {
+      drawShieldDome(ctx, x, bodyY, DOME_RADIUS, {
+        time: this.animTimer,
+        alpha: this.guardTimer / DOME_FADE_TIME,
+        scale: 0.6 + 0.4 * easeOutCubic(this.guardAge / 0.12),
+        ripples: this.domeRipples,
+      });
+    } else if (this.isBlocking) {
       ctx.strokeStyle = 'rgba(100, 180, 255, 0.8)';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -939,9 +1203,9 @@ export class Player extends Entity {
       ctx.stroke();
     }
 
-    const anim = PLAYER_ANIM[this.classDef.id];
-    const frameImg =
-      this.hurtFlashTimer > 0 && anim.hit ? anim.hit.frames[0] : (this.isMoving ? anim.run : anim.idle).frameAt(this.animTimer);
+    const frameImg = this.currentFrame;
+    const behind = this.facing.y < -0.5 && this.spinTimer <= 0;
+    if (behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
 
     // Attack squash-stretch: subtle scale pulse along the facing axis during the 0.12s attack
     // window, relaxing back to normal - same technique as Enemy's death squash/stretch.
@@ -963,6 +1227,52 @@ export class Player extends Entity {
     }
     ctx.restore();
 
+    if (!behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
+
     drawHealthBar(ctx, x, feetY - SPRITE_HEIGHT - 8, this.health / this.maxHealth);
+  }
+
+  /** The equipped weapon in the hand (swinging, spinning, or resting with a slight sway), plus
+   * the shield raised in front while Shield Wall is up. Drawn nearest-neighbour at the hero's scale. */
+  private drawHeldGear(ctx: CanvasRenderingContext2D, x: number, bodyY: number, feetY: number, shieldUp: boolean) {
+    const side = this.facing.x < -0.1 ? -1 : 1;
+    const weapon = itemIcon(this.equippedItem, this.classDef.id);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = this.isInvulnerable ? 0.55 : 1;
+
+    if (weapon.complete && weapon.naturalWidth > 0) {
+      const w = weapon.naturalWidth * SPRITE_SCALE;
+      const h = weapon.naturalHeight * SPRITE_SCALE;
+      const gripFromTip = h * 0.85;
+      let px: number;
+      let py: number;
+      if (this.spinTimer > 0) {
+        const extend = Math.max(0, this.spinRadiusPx - gripFromTip - 2);
+        px = x + Math.cos(this.weaponAngle) * extend;
+        py = feetY - GROUND_OFFSET + SPIN_DY + Math.sin(this.weaponAngle) * extend;
+      } else {
+        const handX = x + side * SPRITE_WIDTH * 0.32;
+        const handY = feetY - SPRITE_HEIGHT * 0.38;
+        px = handX + (x - handX) * this.weaponCentered;
+        py = handY + (bodyY - handY) * this.weaponCentered;
+      }
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(this.weaponAngle + Math.PI / 2);
+      ctx.drawImage(weapon, -w / 2, -gripFromTip, w, h);
+      ctx.restore();
+    }
+
+    if (shieldUp) {
+      const shield = skillIcon('paladin', 'W');
+      if (shield.complete && shield.naturalWidth > 0) {
+        const size = 16 * SPRITE_SCALE * 1.15 * (0.5 + 0.5 * easeOutCubic(this.guardAge / 0.1));
+        const sx = x + this.facing.x * SPRITE_WIDTH * 0.62;
+        const sy = bodyY + this.facing.y * SPRITE_WIDTH * 0.4 + 4 + Math.sin(this.animTimer * 3) * 1.2;
+        ctx.drawImage(shield, Math.round(sx - size / 2), Math.round(sy - size / 2), size, size);
+      }
+    }
+    ctx.restore();
   }
 }

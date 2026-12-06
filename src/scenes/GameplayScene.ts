@@ -35,6 +35,7 @@ import { drawContained } from '../core/renderUtils';
 import { drawOrb, drawAbilitySlot } from '../core/Hud';
 import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
+import { VfxSystem } from '../core/Vfx';
 import { SFX } from '../core/Audio';
 import {
   rollAffixes,
@@ -149,6 +150,7 @@ export class GameplayScene implements Scene {
   private damageNumbers: DamageNumber[] = [];
   private levelUpBanners: LevelUpBanner[] = [];
   private particles = new ParticleSystem();
+  private vfx: VfxSystem;
   private projectiles: Projectile[] = [];
   private enemyProjectiles: EnemyProjectile[] = [];
   private hitStopTimer = 0;
@@ -179,6 +181,7 @@ export class GameplayScene implements Scene {
       ...roomEntrances.map((e) => ({ col: e.col, row: e.row, radius: 2.4, peakAlpha: 0.35 })),
     ];
     this.camera = new Camera(game.canvas);
+    this.vfx = new VfxSystem(this.camera, this.particles);
     this.modifier = rollFloorModifier(depth);
 
     const startRoom = rooms[0] ?? { x: 2, y: 2, w: 4, h: 4 };
@@ -190,6 +193,7 @@ export class GameplayScene implements Scene {
     } else {
       this.player = new Player(start.col, start.row, classId);
     }
+    this.player.vfx = this.vfx;
 
     // On a boss floor, this last room is the forced arena (DungeonGenerator pushes it in last) -
     // the stairs sit "immediately past" the boss, offset from its spawn point so they don't
@@ -513,6 +517,8 @@ export class GameplayScene implements Scene {
     this.levelUpBanners = this.levelUpBanners.filter((b) => !b.isDone);
 
     this.particles.update(dt);
+    this.vfx.update(dt);
+    this.hitStopTimer = Math.max(this.hitStopTimer, this.vfx.takeHitStop());
 
     this.camera.follow(this.player.col, this.player.row);
 
@@ -622,6 +628,7 @@ export class GameplayScene implements Scene {
   render(ctx: CanvasRenderingContext2D) {
     const w = this.game.canvas.clientWidth;
     const h = this.game.canvas.clientHeight;
+    const view = { w, h };
 
     ctx.fillStyle = '#0d0a14';
     ctx.fillRect(0, 0, w, h);
@@ -636,6 +643,7 @@ export class GameplayScene implements Scene {
     });
     renderWallShadows(ctx, this.camera, this.map);
     this.renderTorchLights(ctx);
+    this.vfx.render(ctx, 'under', view);
 
     const drawables: Drawable[] = [
       this.player,
@@ -651,12 +659,14 @@ export class GameplayScene implements Scene {
     for (const d of drawables) d.render(ctx, this.camera);
     for (const pickup of this.pickups) pickup.renderLabel(ctx, this.camera);
 
+    this.vfx.render(ctx, 'over', view);
     this.particles.render(ctx, this.camera);
     for (const dn of this.damageNumbers) dn.render(ctx, this.camera);
     for (const banner of this.levelUpBanners) banner.render(ctx, this.camera);
 
     this.camera.endFrame(ctx);
 
+    this.vfx.render(ctx, 'screen', view);
     this.renderVignette(ctx, w, h);
     this.renderHUD(ctx);
   }

@@ -17,8 +17,12 @@ export type AbilityEffect =
   | { shape: 'projectile'; baseDamageMult: number; perRankDamageMult: number; speed: number; range: number; pierce: number }
   | { shape: 'speedToggle'; baseBonus: number; perRankBonus: number };
 
+/** Optional bespoke VFX set for an ability, keyed by identity because several abilities share a shape. */
+export type AbilityVfxId = 'charge' | 'shieldWall' | 'cleave' | 'consecration';
+
 export interface AbilityDef {
   slot: AbilitySlot;
+  vfx?: AbilityVfxId;
   name: string;
   description: string;
   cooldown: number;
@@ -46,6 +50,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     abilities: [
       {
         slot: 'Q',
+        vfx: 'charge',
         name: 'Charge',
         description: 'Dash forward, briefly invulnerable.',
         cooldown: 2.5,
@@ -53,6 +58,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
       },
       {
         slot: 'W',
+        vfx: 'shieldWall',
         name: 'Shield Wall',
         description: 'Reduce incoming damage for a short time.',
         cooldown: 7,
@@ -60,6 +66,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
       },
       {
         slot: 'E',
+        vfx: 'cleave',
         name: 'Cleave',
         description: 'Strike all enemies around you.',
         cooldown: 3.5,
@@ -67,6 +74,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
       },
       {
         slot: 'R',
+        vfx: 'consecration',
         name: 'Consecration',
         description: 'A holy explosion that damages foes and heals you.',
         cooldown: 14,

@@ -130,6 +130,56 @@ class AudioManager {
     this.noiseBurst(0.08, 2500, 0.18, 'highpass');
   }
 
+  private noiseSweep(duration: number, fromFreq: number, toFreq: number, gainPeak: number, filterType: BiquadFilterType, q = 1) {
+    const { ctx, master, noise } = this.ensure();
+    const src = ctx.createBufferSource();
+    src.buffer = noise;
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.value = q;
+    const now = ctx.currentTime;
+    filter.frequency.setValueAtTime(fromFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(toFreq, now + duration);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(gainPeak, now + duration * 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
+    src.start(now);
+    src.stop(now + duration);
+  }
+
+  /** Charge dash - a rising airy whoosh with a low body under it. */
+  whoosh() {
+    this.noiseSweep(0.3, 500, 4200, 0.34, 'bandpass', 1.1);
+    this.tone(150, 0.2, 'triangle', 0.12, 70);
+  }
+
+  /** Cleave - slower, lower, heavier than the basic swing. */
+  swingHeavy() {
+    this.noiseSweep(0.32, 2600, 350, 0.42, 'bandpass', 0.9);
+    this.tone(95, 0.28, 'sawtooth', 0.12, 45);
+  }
+
+  /** Shield Wall absorbing a hit - metallic clang. */
+  blockHit() {
+    this.tone(1500, 0.1, 'square', 0.11, 950);
+    this.tone(2250, 0.2, 'sine', 0.09);
+    this.noiseBurst(0.07, 3200, 0.2, 'highpass');
+    this.tone(180, 0.1, 'triangle', 0.16, 90);
+  }
+
+  /** Consecration - a struck bell: inharmonic-ish partials with long decays over a low thump. */
+  holyBell() {
+    this.tone(110, 0.35, 'sine', 0.26, 55);
+    [523, 784, 1047, 1568].forEach((f, i) => {
+      this.tone(f, 1.4 - i * 0.15, 'sine', 0.2 / (1 + i * 0.6));
+    });
+    setTimeout(() => this.tone(1047, 0.9, 'sine', 0.08), 140);
+  }
+
   /** Quiet, ever-present low drone so the dungeon doesn't feel like dead silence. */
   private startAmbience() {
     if (this.ambienceStarted) return;
