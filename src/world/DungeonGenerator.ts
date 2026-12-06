@@ -41,16 +41,6 @@ export interface FountainPlacement {
   color: 'blue' | 'red';
 }
 
-/** A corridor tile that connects the forced boss-arena room (milestone 4) to the rest of the
- * floor - the exact tile(s) GameplayScene seals shut with a door once the player enters the
- * arena. `side` is which of the room's 4 bounding-box edges this tile sits on, used to pick which
- * of the 3 door-frame sprites dresses the tile(s) beside it. */
-export interface SealedDoorTile {
-  col: number;
-  row: number;
-  side: 'north' | 'south' | 'east' | 'west';
-}
-
 export function roomCenter(r: Room): { col: number; row: number } {
   return { col: Math.floor(r.x + r.w / 2), row: Math.floor(r.y + r.h / 2) };
 }
@@ -124,7 +114,6 @@ export function generateDungeon(
   fountains: FountainPlacement[];
   traps: { col: number; row: number }[];
   roomEntrances: { col: number; row: number }[];
-  bossArenaDoors: SealedDoorTile[];
 } {
   const mapW = Math.min(140, MAP_W + (depth - 1) * 3);
   const mapH = Math.min(100, MAP_H + (depth - 1) * 2);
@@ -289,9 +278,7 @@ export function generateDungeon(
     traps.push(candidate);
   }
 
-  const bossArenaDoors = bossArenaRoom ? findRoomBoundaryPathTiles(layout, bossArenaRoom, mapW, mapH) : [];
-
-  return { layout, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors };
+  return { layout, rooms, columns, fountains, traps, roomEntrances };
 }
 
 /** Forces one room onto the map as a near-max-size "great hall" (milestone 4's boss arena) -
@@ -312,33 +299,6 @@ function placeForcedArenaRoom(layout: number[][], rooms: Room[], mapW: number, m
     }
   }
   return undefined;
-}
-
-/** All of a room's bounding-box-perimeter PATH tiles, tagged with which side they're on - the
- * full doorway opening(s) where a corridor punches through what would otherwise be this room's
- * wall. Unlike findRoomEntrance (which returns one representative midpoint, used only to anchor
- * a cosmetic torch), the boss-arena seal (Part 4) needs every one of these tiles plugged, or the
- * player could just walk around a single sealed tile through its still-open neighbors. */
-function findRoomBoundaryPathTiles(
-  layout: number[][],
-  room: Room,
-  mapW: number,
-  mapH: number,
-): SealedDoorTile[] {
-  const result: SealedDoorTile[] = [];
-  const top = room.y - 1;
-  const bottom = room.y + room.h;
-  const left = room.x - 1;
-  const right = room.x + room.w;
-  for (let col = room.x; col < room.x + room.w; col++) {
-    if (top >= 0 && layout[top][col] === TILE.PATH) result.push({ col, row: top, side: 'north' });
-    if (bottom < mapH && layout[bottom][col] === TILE.PATH) result.push({ col, row: bottom, side: 'south' });
-  }
-  for (let row = room.y; row < room.y + room.h; row++) {
-    if (left >= 0 && layout[row][left] === TILE.PATH) result.push({ col: left, row, side: 'west' });
-    if (right < mapW && layout[row][right] === TILE.PATH) result.push({ col: right, row, side: 'east' });
-  }
-  return result;
 }
 
 export interface RoomEdge {

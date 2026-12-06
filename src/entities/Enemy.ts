@@ -1,5 +1,5 @@
 import { Entity } from './Entity';
-import type { TileMap } from '../world/TileMap';
+import { findShortestPath, type TileMap } from '../world/TileMap';
 import type { Player } from './Player';
 import type { Camera } from '../core/Camera';
 import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
@@ -10,6 +10,8 @@ import type { DamageHook } from './Player';
 
 const DETECT_RANGE = 4;
 const MELEE_RANGE = 1.0;
+const BOSS_REPATH_INTERVAL = 0.4;
+const BOSS_MAX_PATH_TILES = 25;
 export const BASE_ENEMY_SPEED = 1.6;
 const ATTACK_COOLDOWN = 1.0;
 const DEATH_ANIM_TIME = 0.35;
@@ -193,6 +195,9 @@ export class Enemy extends Entity {
   private bossChargeEndCol = 0;
   private bossChargeEndRow = 0;
   private bossChargeDuration = 0.1;
+  private bossPath: { col: number; row: number }[] = [];
+  private bossPathIdx = 0;
+  private bossRepathTimer = 0;
   private readonly bossSlamDamage: number;
   private readonly bossChargeDamage: number;
   private readonly bossVolleyDamage: number;
@@ -359,10 +364,31 @@ export class Enemy extends Entity {
     const dy = player.row - this.row;
     const dist = Math.hypot(dx, dy);
     this.isMoving = false;
-    if (dist > MELEE_RANGE && dist > 0.01) {
-      const dirX = dx / dist;
-      const dirY = dy / dist;
-      const step = this.speed * speedMult * dt;
+    this.bossRepathTimer -= dt;
+    if (this.bossRepathTimer <= 0) {
+      this.bossRepathTimer = BOSS_REPATH_INTERVAL;
+      const path = findShortestPath(
+        map,
+        { col: Math.round(this.col), row: Math.round(this.row) },
+        { col: Math.round(player.col), row: Math.round(player.row) },
+      );
+      // Too far (or unreachable): wait in place instead of marching across the whole map.
+      this.bossPath = path.length > BOSS_MAX_PATH_TILES ? [] : path;
+      this.bossPathIdx = 1;
+    }
+    while (this.bossPathIdx < this.bossPath.length) {
+      const wp = this.bossPath[this.bossPathIdx];
+      if (Math.hypot(wp.col - this.col, wp.row - this.row) > 0.12) break;
+      this.bossPathIdx++;
+    }
+    const wp = this.bossPath[this.bossPathIdx];
+    if (dist > MELEE_RANGE && dist > 0.01 && wp) {
+      const wdx = wp.col - this.col;
+      const wdy = wp.row - this.row;
+      const wlen = Math.hypot(wdx, wdy) || 1;
+      const dirX = wdx / wlen;
+      const dirY = wdy / wlen;
+      const step = Math.min(this.speed * speedMult * dt, wlen);
       let moved = false;
       if (map.isWalkable(Math.round(this.col + dirX * step), Math.round(this.row))) {
         this.col += dirX * step;

@@ -162,15 +162,13 @@ export class GameplayScene implements Scene {
   // --- Boss floor (milestone 4, "A Real Boss Fight") - every 5th depth. `boss` is a single
   // hand-placed enemy, entirely separate from the respawning SpawnPoint pool above. ---
   private boss: Enemy | null = null;
-  private readonly arenaRoom?: Room;
-  private doorsArmed = false;
   private bossDefeatedHandled = false;
+  private sealedHintCooldown = 0;
 
   constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin', appearance?: Appearance) {
     const onBossFloor = isBossFloor(depth);
-    const { map, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors } = createDungeonMap(depth, onBossFloor);
+    const { map, rooms, columns, fountains, traps, roomEntrances } = createDungeonMap(depth, onBossFloor);
     this.map = map;
-    if (onBossFloor) this.map.setSealedDoors(bossArenaDoors);
     this.traps = traps.map((t) => new Trap(t.col, t.row, depth));
     this.fountains = fountains.map((f) => new Fountain(f.basinCol, f.basinRow));
     this.torchLights = [
@@ -203,12 +201,12 @@ export class GameplayScene implements Scene {
     // overlap, instead of the usual graph-farthest-room center.
     const stairsRoom = rooms[rooms.length - 1] ?? startRoom;
     const stairsCenter = roomCenter(stairsRoom);
-    if (onBossFloor) this.arenaRoom = stairsRoom;
     const stairsAnchor = onBossFloor
       ? { col: stairsCenter.col + Math.max(2, Math.floor(stairsRoom.w / 3)), row: stairsCenter.row }
       : stairsCenter;
     const stairsPos = findNearestWalkable(this.map, stairsAnchor.col, stairsAnchor.row);
     this.stairs = new Stairs(stairsPos.col, stairsPos.row);
+    this.stairs.locked = onBossFloor;
     // Stairs breadcrumb trail (wayfinding/balance milestone) - computed once per floor load,
     // never per frame.
     this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
@@ -376,22 +374,18 @@ export class GameplayScene implements Scene {
       }
     }
 
-    // On a boss floor, reaching the stairs only actually descends once the boss is dead - the
-    // sealed-arena door already blocks the way back out, but the stairs themselves sit inside
-    // the same room, so this guard is what stops a player from just walking past the fight.
-    const stairsUsable = !this.boss || !this.boss.isAlive;
-    if (stairsUsable && this.stairs.isPlayerOnIt(this.player)) {
-      this.descend();
-      return;
-    }
-
-    if (this.boss && this.arenaRoom && !this.doorsArmed) {
-      const r = this.arenaRoom;
-      const inside =
-        this.player.col >= r.x && this.player.col < r.x + r.w && this.player.row >= r.y && this.player.row < r.y + r.h;
-      if (inside) {
-        this.map.armDoors();
-        this.doorsArmed = true;
+    // On a boss floor the stairs stay gated (this.stairs.locked) until the boss is dead.
+    this.sealedHintCooldown = Math.max(0, this.sealedHintCooldown - dt);
+    if (this.stairs.isPlayerOnIt(this.player)) {
+      if (!this.stairs.locked) {
+        this.descend();
+        return;
+      }
+      if (this.sealedHintCooldown === 0) {
+        this.sealedHintCooldown = 2;
+        this.damageNumbers.push(
+          new DamageNumber(this.stairs.col, this.stairs.row - 0.8, 'Sealed - defeat the boss', '#ff8a80'),
+        );
       }
     }
 
@@ -413,7 +407,8 @@ export class GameplayScene implements Scene {
 
       if (!boss.isAlive && !this.bossDefeatedHandled) {
         this.bossDefeatedHandled = true;
-        this.map.openDoors();
+        this.stairs.locked = false;
+        this.particles.burst(this.stairs.col, this.stairs.row, 24, '#ffe082', { speed: 3, life: 0.6, size: 5, gravity: -1.5 });
         this.particles.burst(boss.col, boss.row, 40, '#ff6b35', { speed: 4.5, life: 0.8, size: 7, gravity: -1 });
         this.camera.shake(10, 0.35);
         this.player.gainXP(boss.xpReward, () => {
