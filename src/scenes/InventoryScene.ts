@@ -314,7 +314,7 @@ export class InventoryScene implements Scene {
     if (this.isEquipped(entry)) {
       if (entry.kind === 'weapon') {
         if (!player.unequipWeapon()) {
-          this.show("The starter dagger can't be unequipped");
+          this.show('You need a weapon equipped - equip another one instead');
           return;
         }
         this.show(`Unequipped ${entry.item.name}`);
@@ -355,7 +355,7 @@ export class InventoryScene implements Scene {
     const player = this.previous.player;
     const id = entry.item.id;
     if (!player.canSalvage(id)) {
-      this.show(id === 'starter-dagger' ? "The starter dagger can't be salvaged" : "Equipped items can't be salvaged");
+      this.show("Equipped items can't be salvaged");
       return;
     }
     if (entry.item.mark === 'favorite' && this.salvageConfirmId !== id) {

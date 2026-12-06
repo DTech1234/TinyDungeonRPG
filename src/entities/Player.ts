@@ -957,9 +957,11 @@ export class Player extends Entity {
     if (this.inventory.some((i) => i.id === itemId)) this.equippedItemId = itemId;
   }
 
-  /** Falls back to the starter dagger; returns false when that is what's already held. */
+  /** Falls back to the starter dagger; refused when it's already held or was salvaged, since a
+   * weapon must always be equipped. */
   unequipWeapon(): boolean {
     if (this.equippedItemId === 'starter-dagger') return false;
+    if (!this.inventory.some((i) => i.id === 'starter-dagger')) return false;
     this.equippedItemId = 'starter-dagger';
     return true;
   }
@@ -984,9 +986,9 @@ export class Player extends Entity {
     this.equipment[item.slot] = item;
   }
 
-  /** Is this item (weapon or armor) safe to destroy - not equipped, not the starter dagger. */
+  /** Is this item (weapon or armor) safe to destroy - anything not currently equipped. */
   canSalvage(itemId: string): boolean {
-    if (itemId === 'starter-dagger' || itemId === this.equippedItemId) return false;
+    if (itemId === this.equippedItemId) return false;
     return this.inventory.some((i) => i.id === itemId) || this.armorItems.some((a) => a.id === itemId);
   }
 
