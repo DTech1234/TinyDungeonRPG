@@ -2,10 +2,10 @@ import { Entity } from './Entity';
 import type { TileMap } from '../world/TileMap';
 import type { Player } from './Player';
 import type { Camera } from '../core/Camera';
-import { drawHealthBar } from '../core/renderUtils';
-import { Sprites } from '../core/Sprites';
+import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
 import { ENEMY_ANIM } from '../core/Animation';
 import { SFX } from '../core/Audio';
+import { TILE_SIZE } from '../core/Grid';
 import type { DamageHook } from './Player';
 
 const DETECT_RANGE = 4;
@@ -16,7 +16,58 @@ const DEATH_ANIM_TIME = 0.35;
 const HIT_FLASH_TIME = 0.15;
 const GROUND_OFFSET = 10; // how far below the tile-center point a character's feet sit
 
-export type EnemyKind = 'slime' | 'goblin' | 'demon' | 'bat' | 'spider' | 'ghost' | 'wizard' | 'knight';
+export type EnemyKind =
+  | 'slime'
+  | 'goblin'
+  | 'demon'
+  | 'bat'
+  | 'spider'
+  | 'ghost'
+  | 'wizard'
+  | 'knight'
+  | 'boss_demon'
+  | 'boss_zombie';
+
+/** True for either boss visual family (milestone 4, "A Real Boss Fight") - both share the
+ * identical 2-phase attack kit, just a different skin, per the user's call to ship both now
+ * rather than defer the second. */
+export function isBossKind(kind: EnemyKind): boolean {
+  return kind === 'boss_demon' || kind === 'boss_zombie';
+}
+
+export type EnemySpawnProjectileHook = (
+  dirX: number,
+  dirY: number,
+  opts: { speed: number; range: number; damage: number },
+) => void;
+export type BossPhaseTransitionHook = (col: number, row: number) => void;
+
+// --- Boss attack kit (milestone 4) - timings/damage multipliers/radii straight from the design
+// spec's grounded numbers table. Base damage for each attack is passed in per-instance (scaled
+// by depth via Encounters.ts's bossAttackDamage), not hardcoded here. ---
+const BOSS_SLAM_RADIUS = 2.0; // tiles
+const BOSS_SLAM_TELEGRAPH = 1.1; // seconds
+const BOSS_SLAM_COOLDOWN = 3.5; // seconds
+
+const BOSS_CHARGE_TELEGRAPH = 0.6; // seconds
+const BOSS_CHARGE_LENGTH = 6; // tiles
+const BOSS_CHARGE_HALF_WIDTH = 0.6; // tiles either side of the lane ("1 tile wide" + a touch of forgiveness)
+const BOSS_CHARGE_SPEED = 13; // tiles/second while actually dashing
+const BOSS_CHARGE_COOLDOWN = 5; // seconds
+
+const BOSS_VOLLEY_TELEGRAPH = 0.8; // seconds
+const BOSS_VOLLEY_COOLDOWN = 4; // seconds
+const BOSS_VOLLEY_COUNT = 3;
+const BOSS_VOLLEY_SPREAD = 0.3; // radians between adjacent projectiles
+const BOSS_VOLLEY_SPEED = 6; // tiles/second
+const BOSS_VOLLEY_RANGE = 10; // tiles
+
+const BOSS_PHASE2_HP_RATIO = 0.5;
+const BOSS_PHASE2_COOLDOWN_MULT = 0.8; // "fights faster"
+const BOSS_PHASE2_SPEED_MULT = 1.15;
+const BOSS_STAGGER_TIME = 0.5; // one-time no-attack window on the 100%->50% HP crossing
+
+const BOSS_RENDER_SCALE_MULT = 1.6; // vs. Elite's 1.2 - a bigger, unique, one-per-floor fight
 
 /** A rare, visibly-tinted variant that's tougher and does something extra - the "not just a
  * reskin the deeper you go" fight. Shielded takes less damage, Enraged is faster/harder-hitting,
@@ -55,7 +106,28 @@ const NATIVE_SIZE: Record<EnemyKind, { w: number; h: number }> = {
   ghost: { w: 16, h: 23 },
   wizard: { w: 16, h: 23 },
   knight: { w: 32, h: 36 },
+  boss_demon: { w: 32, h: 36 },
+  boss_zombie: { w: 32, h: 36 },
 };
+
+/** Shortest distance from point (px,py) to the segment a->b - used to check whether the player
+ * was standing in Charge's final travel lane when the boss arrived. */
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby || 1;
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  const cx = ax + abx * t;
+  const cy = ay + aby * t;
+  return Math.hypot(px - cx, py - cy);
+}
 
 export class Enemy extends Entity {
   health: number;
@@ -77,6 +149,26 @@ export class Enemy extends Entity {
   private isMoving = false;
   private speed: number;
 
+  // --- Boss-only state (milestone 4) - unused/inert for every non-boss kind. ---
+  private bossPhase: 1 | 2 = 1;
+  private bossStaggerTimer = 0;
+  private bossSlamCooldown = 0;
+  private bossChargeCooldown = 0;
+  private bossVolleyCooldown = 0;
+  private bossLastAttack: 'slam' | 'charge' | 'volley' | null = null;
+  private bossAttackState: 'none' | 'slamTelegraph' | 'chargeTelegraph' | 'charging' | 'volleyTelegraph' = 'none';
+  private bossAttackElapsed = 0;
+  private bossChargeDirX = 0;
+  private bossChargeDirY = 0;
+  private bossChargeStartCol = 0;
+  private bossChargeStartRow = 0;
+  private bossChargeEndCol = 0;
+  private bossChargeEndRow = 0;
+  private bossChargeDuration = 0.1;
+  private readonly bossSlamDamage: number;
+  private readonly bossChargeDamage: number;
+  private readonly bossVolleyDamage: number;
+
   constructor(
     col: number,
     row: number,
@@ -87,6 +179,9 @@ export class Enemy extends Entity {
       kind?: EnemyKind;
       speed?: number;
       elite?: EliteAffix;
+      slamDamage?: number;
+      chargeDamage?: number;
+      volleyDamage?: number;
     } = {},
   ) {
     super(col, row);
@@ -101,6 +196,18 @@ export class Enemy extends Entity {
     this.xpReward = Math.round((opts.xpReward ?? 8) * eliteXpMult);
     this.kind = opts.kind ?? 'slime';
     this.speed = (opts.speed ?? BASE_ENEMY_SPEED) * eliteSpeedMult;
+    this.bossSlamDamage = opts.slamDamage ?? 0;
+    this.bossChargeDamage = opts.chargeDamage ?? 0;
+    this.bossVolleyDamage = opts.volleyDamage ?? 0;
+  }
+
+  get isBoss(): boolean {
+    return isBossKind(this.kind);
+  }
+
+  /** 1 or 2 - only meaningful for a boss kind, read by GameplayScene/render for the phase label. */
+  get phase(): 1 | 2 {
+    return this.bossPhase;
   }
 
   /** True for a Volatile elite that just died - GameplayScene checks this once (it's only
@@ -118,7 +225,14 @@ export class Enemy extends Entity {
     return this.isAlive || this.deathTimer < DEATH_ANIM_TIME;
   }
 
-  update(dt: number, player: Player, map: TileMap, onDamageDealt?: DamageHook) {
+  update(
+    dt: number,
+    player: Player,
+    map: TileMap,
+    onDamageDealt?: DamageHook,
+    onSpawnProjectile?: EnemySpawnProjectileHook,
+    onPhaseTransition?: BossPhaseTransitionHook,
+  ) {
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     this.animTimer += dt;
     const kbDecay = Math.max(0, 1 - dt * 10);
@@ -130,6 +244,11 @@ export class Enemy extends Entity {
       return;
     }
     if (!player.isAlive) return;
+
+    if (this.isBoss) {
+      this.updateBoss(dt, player, map, onDamageDealt, onSpawnProjectile, onPhaseTransition);
+      return;
+    }
 
     const dx = player.col - this.col;
     const dy = player.row - this.row;
@@ -167,6 +286,212 @@ export class Enemy extends Entity {
     }
   }
 
+  /** Boss-only AI branch (milestone 4) - entirely separate from the plain melee-chase AI above,
+   * not a bolt-on to it. Always aware of the player (the arena is sealed anyway, so there's no
+   * "sneak past" case), alternates Ground Slam and Charge in phase 1, adds Volley plus a speed/
+   * cooldown buff once health crosses the 50% threshold into phase 2. */
+  private updateBoss(
+    dt: number,
+    player: Player,
+    map: TileMap,
+    onDamageDealt?: DamageHook,
+    onSpawnProjectile?: EnemySpawnProjectileHook,
+    onPhaseTransition?: BossPhaseTransitionHook,
+  ) {
+    if (this.bossPhase === 1 && this.health <= this.maxHealth * BOSS_PHASE2_HP_RATIO) {
+      this.bossPhase = 2;
+      this.bossStaggerTimer = BOSS_STAGGER_TIME;
+      this.bossAttackState = 'none';
+      onPhaseTransition?.(this.col, this.row);
+    }
+
+    if (this.bossStaggerTimer > 0) {
+      this.bossStaggerTimer = Math.max(0, this.bossStaggerTimer - dt);
+      this.isMoving = false;
+      return;
+    }
+
+    const cooldownMult = this.bossPhase === 2 ? BOSS_PHASE2_COOLDOWN_MULT : 1;
+    const speedMult = this.bossPhase === 2 ? BOSS_PHASE2_SPEED_MULT : 1;
+    this.bossSlamCooldown = Math.max(0, this.bossSlamCooldown - dt);
+    this.bossChargeCooldown = Math.max(0, this.bossChargeCooldown - dt);
+    this.bossVolleyCooldown = Math.max(0, this.bossVolleyCooldown - dt);
+
+    if (this.bossAttackState !== 'none') {
+      // Idle-pose during a telegraph (planted, winding up) - 'charging' overrides this back to
+      // true itself, below, since that's the one sub-state that's actually moving.
+      this.isMoving = this.bossAttackState === 'charging';
+      this.bossAttackElapsed += dt;
+      this.resolveBossAttack(dt, player, map, cooldownMult, onDamageDealt, onSpawnProjectile);
+      return;
+    }
+
+    // Idle/chase - close distance like a normal enemy whenever no attack is currently active.
+    const dx = player.col - this.col;
+    const dy = player.row - this.row;
+    const dist = Math.hypot(dx, dy);
+    this.isMoving = false;
+    if (dist > MELEE_RANGE && dist > 0.01) {
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      const step = this.speed * speedMult * dt;
+      let moved = false;
+      if (map.isWalkable(Math.round(this.col + dirX * step), Math.round(this.row))) {
+        this.col += dirX * step;
+        moved = true;
+      }
+      if (map.isWalkable(Math.round(this.col), Math.round(this.row + dirY * step))) {
+        this.row += dirY * step;
+        moved = true;
+      }
+      this.isMoving = moved;
+      if (moved) this.walkTimer += dt;
+    }
+
+    const canSlam = this.bossSlamCooldown === 0;
+    const canCharge = this.bossChargeCooldown === 0;
+    const canVolley = this.bossPhase === 2 && this.bossVolleyCooldown === 0;
+
+    if (canVolley && this.bossLastAttack !== 'volley' && Math.random() < 0.34) {
+      this.startBossAttack('volley', player);
+    } else if (canSlam && (this.bossLastAttack !== 'slam' || !canCharge)) {
+      this.startBossAttack('slam', player);
+    } else if (canCharge) {
+      this.startBossAttack('charge', player);
+    } else if (canVolley) {
+      this.startBossAttack('volley', player);
+    }
+  }
+
+  /** Locks in the attack's telegraph - for Charge, the direction is captured right now ("the
+   * player's position at the moment the telegraph starts", per the spec), not re-aimed later. */
+  private startBossAttack(kind: 'slam' | 'charge' | 'volley', player: Player) {
+    this.bossLastAttack = kind;
+    this.bossAttackElapsed = 0;
+    if (kind === 'slam') {
+      this.bossAttackState = 'slamTelegraph';
+    } else if (kind === 'charge') {
+      this.bossAttackState = 'chargeTelegraph';
+      const dx = player.col - this.col;
+      const dy = player.row - this.row;
+      const len = Math.hypot(dx, dy) || 1;
+      this.bossChargeDirX = dx / len;
+      this.bossChargeDirY = dy / len;
+    } else {
+      this.bossAttackState = 'volleyTelegraph';
+    }
+  }
+
+  private resolveBossAttack(
+    dt: number,
+    player: Player,
+    map: TileMap,
+    cooldownMult: number,
+    onDamageDealt?: DamageHook,
+    onSpawnProjectile?: EnemySpawnProjectileHook,
+  ) {
+    switch (this.bossAttackState) {
+      case 'slamTelegraph':
+        if (this.bossAttackElapsed >= BOSS_SLAM_TELEGRAPH) {
+          const dist = Math.hypot(player.col - this.col, player.row - this.row);
+          if (dist <= BOSS_SLAM_RADIUS) {
+            player.takeDamage(this.bossSlamDamage, this.col, this.row);
+            onDamageDealt?.(player.col, player.row, this.bossSlamDamage);
+            player.applyThorns(this);
+          }
+          this.bossSlamCooldown = BOSS_SLAM_COOLDOWN * cooldownMult;
+          this.bossAttackState = 'none';
+        }
+        break;
+
+      case 'chargeTelegraph':
+        if (this.bossAttackElapsed >= BOSS_CHARGE_TELEGRAPH) {
+          const resolved = this.resolveChargePath(map);
+          this.bossChargeStartCol = this.col;
+          this.bossChargeStartRow = this.row;
+          this.bossChargeEndCol = resolved.endCol;
+          this.bossChargeEndRow = resolved.endRow;
+          this.bossChargeDuration = Math.max(0.12, resolved.distance / BOSS_CHARGE_SPEED);
+          this.bossAttackState = 'charging';
+          this.bossAttackElapsed = 0;
+        }
+        break;
+
+      case 'charging': {
+        const t = Math.min(1, this.bossAttackElapsed / this.bossChargeDuration);
+        this.col = this.bossChargeStartCol + (this.bossChargeEndCol - this.bossChargeStartCol) * t;
+        this.row = this.bossChargeStartRow + (this.bossChargeEndRow - this.bossChargeStartRow) * t;
+        this.isMoving = true;
+        this.walkTimer += dt;
+        if (t >= 1) {
+          const dist = pointToSegmentDistance(
+            player.col,
+            player.row,
+            this.bossChargeStartCol,
+            this.bossChargeStartRow,
+            this.bossChargeEndCol,
+            this.bossChargeEndRow,
+          );
+          if (dist <= BOSS_CHARGE_HALF_WIDTH) {
+            player.takeDamage(this.bossChargeDamage, this.col, this.row);
+            onDamageDealt?.(player.col, player.row, this.bossChargeDamage);
+            player.applyThorns(this);
+          }
+          this.bossChargeCooldown = BOSS_CHARGE_COOLDOWN * cooldownMult;
+          this.bossAttackState = 'none';
+        }
+        break;
+      }
+
+      case 'volleyTelegraph':
+        if (this.bossAttackElapsed >= BOSS_VOLLEY_TELEGRAPH) {
+          const dx = player.col - this.col;
+          const dy = player.row - this.row;
+          const baseAngle = Math.atan2(dy, dx);
+          for (let i = 0; i < BOSS_VOLLEY_COUNT; i++) {
+            const offset = (i - (BOSS_VOLLEY_COUNT - 1) / 2) * BOSS_VOLLEY_SPREAD;
+            const angle = baseAngle + offset;
+            onSpawnProjectile?.(Math.cos(angle), Math.sin(angle), {
+              speed: BOSS_VOLLEY_SPEED,
+              range: BOSS_VOLLEY_RANGE,
+              damage: this.bossVolleyDamage,
+            });
+          }
+          this.bossVolleyCooldown = BOSS_VOLLEY_COOLDOWN * cooldownMult;
+          this.bossAttackState = 'none';
+        }
+        break;
+    }
+  }
+
+  /** Same step-by-step, no-corner-cutting, wall-respecting technique as Player.performDash -
+   * walks up to BOSS_CHARGE_LENGTH tiles along the locked-in direction and stops at the last
+   * valid tile, so the boss's own Charge travel can't clip through walls either. */
+  private resolveChargePath(map: TileMap): { endCol: number; endRow: number; distance: number } {
+    const steps = 24;
+    let col = this.col;
+    let row = this.row;
+    let traveled = 0;
+    for (let i = 1; i <= steps; i++) {
+      const t = (BOSS_CHARGE_LENGTH * i) / steps;
+      const testCol = this.col + this.bossChargeDirX * t;
+      const testRow = this.row + this.bossChargeDirY * t;
+      const targetCol = Math.round(testCol);
+      const targetRow = Math.round(testRow);
+      if (!map.isWalkable(targetCol, targetRow)) break;
+
+      const prevCol = Math.round(col);
+      const prevRow = Math.round(row);
+      if (targetCol !== prevCol && targetRow !== prevRow) {
+        if (!map.isWalkable(targetCol, prevRow) || !map.isWalkable(prevCol, targetRow)) break;
+      }
+      col = testCol;
+      row = testRow;
+      traveled = t;
+    }
+    return { endCol: col, endRow: row, distance: Math.max(0.5, traveled) };
+  }
+
   takeDamage(amount: number, fromCol?: number, fromRow?: number) {
     const wasAlive = this.isAlive;
     const reduced = this.elite === 'shielded' ? amount * (1 - ELITE_SHIELDED_REDUCTION) : amount;
@@ -190,7 +515,7 @@ export class Enemy extends Entity {
     const y = baseY + this.knockbackY + bob + GROUND_OFFSET;
 
     const native = NATIVE_SIZE[this.kind];
-    const eliteScale = this.elite ? 1.2 : 1;
+    const eliteScale = this.elite ? 1.2 : this.isBoss ? BOSS_RENDER_SCALE_MULT : 1;
     const w = native.w * SPRITE_SCALE * eliteScale;
     const h = native.h * SPRITE_SCALE * eliteScale;
 
@@ -201,7 +526,10 @@ export class Enemy extends Entity {
       ctx.globalAlpha = Math.max(0, 1 - t);
       ctx.translate(x, y + sink);
       ctx.scale(1 + t * 0.4, Math.max(0.15, 1 - t * 0.85));
-      ctx.drawImage(Sprites[this.kind], -w / 2, -h, w, h);
+      // ENEMY_ANIM's idle frame 0 is byte-identical to the single-frame PNG this used to read
+      // from Sprites[kind] (confirmed in CREDITS.txt) - using it here instead means boss kinds
+      // don't need their own flat Sprites.ts entry just for the death-fade pose.
+      ctx.drawImage(ENEMY_ANIM[this.kind].idle.frames[0], -w / 2, -h, w, h);
       // Desaturate toward gray as the death animation plays, same composite-fill technique
       // as the hit-flash/elite tint below (cheaper than ctx.filter and keeps things at 60fps).
       ctx.globalCompositeOperation = 'source-atop';
@@ -221,8 +549,16 @@ export class Enemy extends Entity {
       ctx.restore();
     }
 
+    if (this.isBoss) this.renderBossTelegraph(ctx, x, y, h);
+
     const anim = ENEMY_ANIM[this.kind];
     const frameImg = (this.isMoving ? anim.run : anim.idle).frameAt(this.animTimer);
+    // Volley's own telegraph (Phase 2): the boss flashes white, same composite technique as the
+    // incoming-hit flash below, just driven by its own wind-up timer instead of damage taken.
+    const volleyFlash =
+      this.isBoss && this.bossAttackState === 'volleyTelegraph'
+        ? 0.35 + 0.35 * Math.sin(this.bossAttackElapsed * 25)
+        : 0;
 
     ctx.save();
     ctx.translate(x, y);
@@ -233,9 +569,10 @@ export class Enemy extends Entity {
       ctx.fillRect(-w / 2, -h, w, h);
       ctx.globalCompositeOperation = 'source-over';
     }
-    if (this.hitFlashTimer > 0) {
+    if (this.hitFlashTimer > 0 || volleyFlash > 0) {
+      const alpha = Math.max((this.hitFlashTimer / HIT_FLASH_TIME) * 0.75, volleyFlash);
       ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = `rgba(255,255,255,${(this.hitFlashTimer / HIT_FLASH_TIME) * 0.75})`;
+      ctx.fillStyle = `rgba(255,255,255,${alpha})`;
       ctx.fillRect(-w / 2, -h, w, h);
     }
     ctx.restore();
@@ -249,6 +586,37 @@ export class Enemy extends Entity {
       ctx.restore();
     }
 
-    drawHealthBar(ctx, x, y - h - 8, this.health / this.maxHealth, 30, 4);
+    if (this.isBoss) {
+      ctx.save();
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff6b35';
+      const label = this.kind === 'boss_demon' ? 'Demon Lord' : 'Rotten Colossus';
+      ctx.fillText(`${label} - Phase ${this.bossPhase}`, x, y - h - 22);
+      ctx.restore();
+    }
+
+    drawHealthBar(ctx, x, y - h - 8, this.health / this.maxHealth, this.isBoss ? 60 : 30, this.isBoss ? 6 : 4);
+  }
+
+  /** Draws the active boss attack's telegraph, if any - a red expanding ring for Ground Slam
+   * (same drawTelegraphRing helper Player's ability cast ring uses) and a flashing highlighted
+   * lane along the locked-in Charge direction. Volley's own telegraph (a body flash) is handled
+   * inline in render() instead, since it reuses the hit-flash composite directly on the sprite. */
+  private renderBossTelegraph(ctx: CanvasRenderingContext2D, x: number, y: number, h: number) {
+    const cy = y - h / 2;
+    if (this.bossAttackState === 'slamTelegraph') {
+      const t = Math.min(1, this.bossAttackElapsed / BOSS_SLAM_TELEGRAPH);
+      const radiusPx = t * BOSS_SLAM_RADIUS * TILE_SIZE;
+      drawTelegraphRing(ctx, x, cy, radiusPx, `rgba(255,60,60,${0.3 + t * 0.5})`, 3);
+    } else if (this.bossAttackState === 'chargeTelegraph') {
+      const flash = 0.35 + 0.35 * Math.sin(this.bossAttackElapsed * 30);
+      ctx.save();
+      ctx.translate(x, cy);
+      ctx.rotate(Math.atan2(this.bossChargeDirY, this.bossChargeDirX));
+      ctx.fillStyle = `rgba(255,210,80,${Math.max(0.2, flash)})`;
+      ctx.fillRect(0, -TILE_SIZE * BOSS_CHARGE_HALF_WIDTH, BOSS_CHARGE_LENGTH * TILE_SIZE, TILE_SIZE * BOSS_CHARGE_HALF_WIDTH * 2);
+      ctx.restore();
+    }
   }
 }

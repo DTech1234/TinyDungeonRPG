@@ -11,9 +11,10 @@ The mechanics above were all in place, but the game still read as a prototype, n
 1. **DONE** — Animation & combat juice: real idle/run sprite-frame animation (replacing static single-frame poses), a hit-reaction pose, attack squash-stretch, enemy death desaturate+sink+fade.
 2. **DONE** — Environment & dungeon architecture: real autotiled walls (front-facing cap row, corner/T-junction/outer-boundary pieces, replacing one repeated flat tile) and 5 procedural room-shape archetypes (rectangle/octagon/L-shape/plus/rare large "great hall", gated by a depth-scaled rarity roll).
 3. **DONE** — Level dressing & hazards: columns (solid obstacles), wall banners, animated fountains (one-time full heal per floor visit, gated to "great hall" rooms), floor-spike traps (a real damage hazard with a telegraphed safe/armed animation cycle, in corridors and room interiors), skull floor decals, and a code-driven torch-flicker ambient light effect (no new art).
-4. **NEXT** — A real boss fight: a fully-designed boss floor with telegraphed attacks, phases, a unique arena. `game-designer` scopes it first.
-5. Audio pass — music + layered SFX.
-6. UI/visual polish — real icon art, a custom font, intentional-looking menus instead of hand-drawn canvas rectangles.
+4. **DONE** — Wayfinding, corridors & balance: a BFS-computed yellow banner trail guiding to the stairs, corridors rebuilt as a minimum-spanning-tree + ~15% extra loop edges (not a random chain), enemy health/damage switched from linear to compounding depth scaling with a soft-capped talent tail.
+5. **DONE** — Boss fight: every 5th floor (5, 10, 15...) forces a sealed "great hall" arena with a 2-phase boss (Big Demon / Big Zombie, alternating by depth) — telegraphed ground-slam/charge/volley attacks, a phase-2 speed/attack-speed buff at 50% HP, guaranteed legendary-or-better loot + XP lump on death.
+6. **NEXT** — Audio pass — music + layered SFX.
+7. UI/visual polish — real icon art, a custom font, intentional-looking menus instead of hand-drawn canvas rectangles.
 
 Treat new requests as the **Development Loop** below, not onboarding.
 

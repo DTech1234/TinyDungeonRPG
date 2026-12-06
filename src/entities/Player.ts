@@ -4,7 +4,7 @@ import type { Enemy } from './Enemy';
 import type { InputManager } from '../core/InputManager';
 import type { AbilitySlot } from '../core/InputManager';
 import type { Camera } from '../core/Camera';
-import { drawHealthBar } from '../core/renderUtils';
+import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
 import { SFX } from '../core/Audio';
 import type { Affix, AffixStat, MythicEffectId } from '../world/Loot';
 import { salvageYield, empowerCost } from '../world/Loot';
@@ -712,11 +712,7 @@ export class Player extends Entity {
     }
 
     if (this.abilityRingTimer > 0) {
-      ctx.strokeStyle = `rgba(140, 220, 255, ${this.abilityRingTimer / 0.3})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(x, bodyY, SPRITE_WIDTH * 1.1, 0, Math.PI * 2);
-      ctx.stroke();
+      drawTelegraphRing(ctx, x, bodyY, SPRITE_WIDTH * 1.1, `rgba(140, 220, 255, ${this.abilityRingTimer / 0.3})`);
     }
 
     if (this.isBlocking) {

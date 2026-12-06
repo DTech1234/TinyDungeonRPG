@@ -83,6 +83,10 @@ export const ENEMY_ANIM: Record<EnemyKind, CharacterAnim> = {
   wizard: enemyAnim('orc_shaman'),
   knight: enemyAnim('ogre'),
   ghost: { idle: necromancerHover, run: necromancerHover },
+  // Milestone 4 ("A Real Boss Fight") - both boss visual families are implemented and
+  // alternate by depth (see Encounters.ts's bossKindForDepth), not a single fixed theme.
+  boss_demon: enemyAnim('big_demon'),
+  boss_zombie: enemyAnim('big_zombie'),
 };
 
 /** Resolves once every animation frame has loaded (or failed), mirroring Sprites.spritesReady -

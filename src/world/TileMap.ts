@@ -2,7 +2,7 @@ import { TILE_SIZE } from '../core/Grid';
 import { Sprites, WallTiles, PropTiles } from '../core/Sprites';
 import { drawContained } from '../core/renderUtils';
 import type { Camera } from '../core/Camera';
-import { generateDungeon, type Room, type FountainPlacement } from './DungeonGenerator';
+import { generateDungeon, type Room, type FountainPlacement, type SealedDoorTile } from './DungeonGenerator';
 
 export const TILE = {
   FLOOR: 0,
@@ -244,6 +244,12 @@ export class TileMap {
   private fountainByTop = new Map<string, FountainPlacement>();
   private fountainByBasin = new Map<string, FountainPlacement>();
   private trail = new Set<string>();
+  // --- Boss-arena seal (milestone 4) - inert (acts like a normal corridor) until armDoors()
+  // is called, so the door only appears/blocks once the player actually enters the arena. ---
+  private sealedDoors = new Map<string, SealedDoorTile['side']>();
+  private doorFrames = new Map<string, 'left' | 'right' | 'top'>();
+  private doorsArmed = false;
+  private doorsOpen = false;
 
   constructor(layout: number[][], fountains: FountainPlacement[] = [], depth = 1) {
     this.tiles = layout;
@@ -263,8 +269,53 @@ export class TileMap {
   }
 
   isWalkable(col: number, row: number): boolean {
+    if (this.doorsArmed && !this.doorsOpen && this.sealedDoors.has(`${col},${row}`)) return false;
     const t = this.tileAt(col, row);
     return t === TILE.FLOOR || t === TILE.PATH;
+  }
+
+  /** Registers the boss arena's corridor-connection tile(s) (milestone 4) - inert until
+   * `armDoors()`, see that method's doc comment. */
+  setSealedDoors(tiles: SealedDoorTile[]) {
+    this.sealedDoors.clear();
+    this.doorFrames.clear();
+    for (const t of tiles) {
+      this.sealedDoors.set(`${t.col},${t.row}`, t.side);
+      // A door in a horizontal wall (the room's north/south edge) gets vertical jamb posts to
+      // its left/right; a door in a vertical wall (east/west edge) gets a lintel cap above it -
+      // this pack has no equivalent "side" piece for that orientation.
+      if (t.side === 'north' || t.side === 'south') {
+        this.doorFrames.set(`${t.col - 1},${t.row}`, 'left');
+        this.doorFrames.set(`${t.col + 1},${t.row}`, 'right');
+      } else {
+        this.doorFrames.set(`${t.col},${t.row - 1}`, 'top');
+      }
+    }
+  }
+
+  /** Seals the registered door tiles shut (non-walkable, rendered as doors_leaf_closed) - called
+   * once, the frame the player first crosses into the boss arena's bounds. */
+  armDoors() {
+    this.doorsArmed = true;
+  }
+
+  /** Unseals the door (walkable again, rendered as doors_leaf_open) - called once, on boss death. */
+  openDoors() {
+    this.doorsOpen = true;
+  }
+
+  /** Render-only lookup for a sealed-door tile - undefined before armDoors() so an un-entered
+   * arena's corridor still renders as a plain, unremarkable path. */
+  sealedDoorAt(col: number, row: number): { open: boolean } | undefined {
+    if (!this.doorsArmed || !this.sealedDoors.has(`${col},${row}`)) return undefined;
+    return { open: this.doorsOpen };
+  }
+
+  /** Render-only lookup for a door-frame overlay tile (a WALL tile immediately beside a sealed
+   * door) - same armed-gating as sealedDoorAt above. */
+  doorFrameAt(col: number, row: number): 'left' | 'right' | 'top' | undefined {
+    if (!this.doorsArmed) return undefined;
+    return this.doorFrames.get(`${col},${row}`);
   }
 
   fountainAtWall(col: number, row: number): FountainPlacement | undefined {
@@ -306,6 +357,21 @@ export class TileMap {
 export function renderTileAt(ctx: CanvasRenderingContext2D, camera: Camera, map: TileMap, col: number, row: number, type: number) {
   const { x, y } = camera.worldToScreen(col, row);
 
+  // Boss-arena sealed door (milestone 4) - takes priority over this tile's normal FLOOR/PATH
+  // render once armed, same "overlay replaces the plain tile" approach as the fountain pieces.
+  const door = map.sealedDoorAt(col, row);
+  if (door) {
+    const underlying = tileSprite(col, row, type);
+    if (underlying && underlying.complete && underlying.naturalWidth > 0) {
+      ctx.drawImage(underlying, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+    }
+    const leaf = door.open ? PropTiles.doorLeafOpen : PropTiles.doorLeafClosed;
+    if (leaf.complete && leaf.naturalWidth > 0) {
+      ctx.drawImage(leaf, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+    }
+    return;
+  }
+
   if (type === TILE.WALL) {
     // Fountain overlays (Part 3) take priority over everything else on a WALL tile - the
     // mid/top frames fully replace the normal autotiled render at their exact position.
@@ -338,6 +404,16 @@ export function renderTileAt(ctx: CanvasRenderingContext2D, camera: Camera, map:
       const banner = dressing.sprite;
       if (banner.complete && banner.naturalWidth > 0) {
         ctx.drawImage(banner, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+      }
+    }
+    // Boss-arena door frame (milestone 4) - an overlay on top of this wall tile's normal
+    // autotiled render (not a replacement), so it needs no special-case in wallSprites() above.
+    const doorFrame = map.doorFrameAt(col, row);
+    if (doorFrame) {
+      const frameSprite =
+        doorFrame === 'left' ? PropTiles.doorFrameLeft : doorFrame === 'right' ? PropTiles.doorFrameRight : PropTiles.doorFrameTop;
+      if (frameSprite.complete && frameSprite.naturalWidth > 0) {
+        ctx.drawImage(frameSprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
       }
     }
     return;
@@ -504,14 +580,15 @@ export function computeStairsTrail(
   return trail;
 }
 
-export function createDungeonMap(depth = 1): {
+export function createDungeonMap(depth = 1, forceBossArena = false): {
   map: TileMap;
   rooms: Room[];
   columns: { col: number; row: number }[];
   fountains: FountainPlacement[];
   traps: { col: number; row: number }[];
   roomEntrances: { col: number; row: number }[];
+  bossArenaDoors: SealedDoorTile[];
 } {
-  const { layout, rooms, columns, fountains, traps, roomEntrances } = generateDungeon(depth);
-  return { map: new TileMap(layout, fountains, depth), rooms, columns, fountains, traps, roomEntrances };
+  const { layout, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors } = generateDungeon(depth, forceBossArena);
+  return { map: new TileMap(layout, fountains, depth), rooms, columns, fountains, traps, roomEntrances, bossArenaDoors };
 }

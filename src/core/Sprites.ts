@@ -146,6 +146,12 @@ const propFrameUrls = import.meta.glob(
     '../assets/sprites/floor_spikes_anim_f1.png',
     '../assets/sprites/floor_spikes_anim_f2.png',
     '../assets/sprites/floor_spikes_anim_f3.png',
+    // Milestone 4 ("A Real Boss Fight") - door frame/leaf pieces for the sealed boss arena.
+    '../assets/sprites/doors_frame_left.png',
+    '../assets/sprites/doors_frame_right.png',
+    '../assets/sprites/doors_frame_top.png',
+    '../assets/sprites/doors_leaf_closed.png',
+    '../assets/sprites/doors_leaf_open.png',
   ],
   { eager: true, import: 'default', query: '?url' },
 ) as Record<string, string>;
@@ -163,6 +169,11 @@ export const PropTiles = {
   spikeF1: propFrame('floor_spikes_anim_f1'),
   spikeF2: propFrame('floor_spikes_anim_f2'),
   spikeF3: propFrame('floor_spikes_anim_f3'),
+  doorFrameLeft: propFrame('doors_frame_left'),
+  doorFrameRight: propFrame('doors_frame_right'),
+  doorFrameTop: propFrame('doors_frame_top'),
+  doorLeafClosed: propFrame('doors_leaf_closed'),
+  doorLeafOpen: propFrame('doors_leaf_open'),
 };
 
 export function spritesReady(): Promise<void> {

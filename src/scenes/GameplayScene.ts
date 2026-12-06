@@ -10,12 +10,13 @@ import {
   renderWallShadows,
   type TileMap,
 } from '../world/TileMap';
-import { roomCenter } from '../world/DungeonGenerator';
+import { roomCenter, type Room } from '../world/DungeonGenerator';
 import { Player } from '../entities/Player';
 import {
   Enemy,
   ELITE_EXPLOSION_DAMAGE_MULT,
   ELITE_EXPLOSION_RADIUS,
+  BASE_ENEMY_SPEED,
   type EliteAffix,
   type EnemyKind,
 } from '../entities/Enemy';
@@ -25,6 +26,7 @@ import { DamageNumber } from '../entities/DamageNumber';
 import { LevelUpBanner } from '../entities/LevelUpBanner';
 import { Stairs } from '../entities/Stairs';
 import { Projectile } from '../entities/Projectile';
+import { EnemyProjectile } from '../entities/EnemyProjectile';
 import { Trap } from '../entities/Trap';
 import { Fountain } from '../entities/Fountain';
 import { Sprites } from '../core/Sprites';
@@ -35,6 +37,16 @@ import { ParticleSystem } from '../core/Particles';
 import { SFX } from '../core/Audio';
 import { rollAffixes, rollRarity, depthMultiplier, rollMythicEffect } from '../world/Loot';
 import { buildSpawnBlueprints, eliteChance, type SpawnBlueprint } from '../world/Encounters';
+import {
+  isBossFloor,
+  bossHealth,
+  bossXP,
+  bossAttackDamage,
+  bossKindForDepth,
+  BOSS_SLAM_BASE_DAMAGE,
+  BOSS_CHARGE_BASE_DAMAGE,
+  BOSS_VOLLEY_BASE_DAMAGE,
+} from '../world/Encounters';
 import { rollFloorModifier, type FloorModifier } from '../world/FloorModifiers';
 import { ARMOR_SLOTS, ARMOR_SLOT_BASE_NAME, ARMOR_SLOT_BASE_VALUE, type ArmorSlot } from '../entities/Equipment';
 import type { ClassId } from '../entities/Classes';
@@ -128,12 +140,22 @@ export class GameplayScene implements Scene {
   private levelUpBanners: LevelUpBanner[] = [];
   private particles = new ParticleSystem();
   private projectiles: Projectile[] = [];
+  private enemyProjectiles: EnemyProjectile[] = [];
   private hitStopTimer = 0;
   private readonly modifier: FloorModifier;
 
+  // --- Boss floor (milestone 4, "A Real Boss Fight") - every 5th depth. `boss` is a single
+  // hand-placed enemy, entirely separate from the respawning SpawnPoint pool above. ---
+  private boss: Enemy | null = null;
+  private readonly arenaRoom?: Room;
+  private doorsArmed = false;
+  private bossDefeatedHandled = false;
+
   constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin') {
-    const { map, rooms, columns, fountains, traps, roomEntrances } = createDungeonMap(depth);
+    const onBossFloor = isBossFloor(depth);
+    const { map, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors } = createDungeonMap(depth, onBossFloor);
     this.map = map;
+    if (onBossFloor) this.map.setSealedDoors(bossArenaDoors);
     this.traps = traps.map((t) => new Trap(t.col, t.row, depth));
     this.fountains = fountains.map((f) => new Fountain(f.basinCol, f.basinRow));
     this.torchLights = [
@@ -159,16 +181,39 @@ export class GameplayScene implements Scene {
       this.player = new Player(start.col, start.row, classId);
     }
 
+    // On a boss floor, this last room is the forced arena (DungeonGenerator pushes it in last) -
+    // the stairs sit "immediately past" the boss, offset from its spawn point so they don't
+    // overlap, instead of the usual graph-farthest-room center.
     const stairsRoom = rooms[rooms.length - 1] ?? startRoom;
     const stairsCenter = roomCenter(stairsRoom);
-    const stairsPos = findNearestWalkable(this.map, stairsCenter.col, stairsCenter.row);
+    if (onBossFloor) this.arenaRoom = stairsRoom;
+    const stairsAnchor = onBossFloor
+      ? { col: stairsCenter.col + Math.max(2, Math.floor(stairsRoom.w / 3)), row: stairsCenter.row }
+      : stairsCenter;
+    const stairsPos = findNearestWalkable(this.map, stairsAnchor.col, stairsAnchor.row);
     this.stairs = new Stairs(stairsPos.col, stairsPos.row);
     // Stairs breadcrumb trail (wayfinding/balance milestone) - computed once per floor load,
     // never per frame.
     this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
 
+    if (onBossFloor) {
+      const bossPos = findNearestWalkable(this.map, stairsCenter.col, stairsCenter.row);
+      const kind = bossKindForDepth(depth);
+      this.boss = new Enemy(bossPos.col, bossPos.row, {
+        kind,
+        maxHealth: bossHealth(depth),
+        xpReward: bossXP(depth),
+        speed: BASE_ENEMY_SPEED,
+        slamDamage: bossAttackDamage(depth, BOSS_SLAM_BASE_DAMAGE),
+        chargeDamage: bossAttackDamage(depth, BOSS_CHARGE_BASE_DAMAGE),
+        volleyDamage: bossAttackDamage(depth, BOSS_VOLLEY_BASE_DAMAGE),
+      });
+    }
+
     const encounterRooms = rooms.length > 1 ? rooms.slice(1) : rooms;
-    const blueprints = buildSpawnBlueprints(depth);
+    // Boss floors skip the normal spawn-point loop entirely (Part 1 of the spec) - the boss is
+    // the floor's only real fight.
+    const blueprints = onBossFloor ? [] : buildSpawnBlueprints(depth);
     this.spawnPoints = blueprints.map((cfg, i) => {
       const room = encounterRooms[i % encounterRooms.length];
       const center = roomCenter(room);
@@ -202,12 +247,14 @@ export class GameplayScene implements Scene {
   }
 
   private get livingEnemies(): Enemy[] {
-    return this.spawnPoints.map((sp) => sp.enemy).filter((e): e is Enemy => !!e && e.isAlive);
+    const normal = this.spawnPoints.map((sp) => sp.enemy).filter((e): e is Enemy => !!e && e.isAlive);
+    return this.boss && this.boss.isAlive ? [...normal, this.boss] : normal;
   }
 
   /** Includes enemies still playing their death-fade animation, so corpses don't vanish instantly. */
   private get visibleEnemies(): Enemy[] {
-    return this.spawnPoints.map((sp) => sp.enemy).filter((e): e is Enemy => !!e && e.isVisible);
+    const normal = this.spawnPoints.map((sp) => sp.enemy).filter((e): e is Enemy => !!e && e.isVisible);
+    return this.boss && this.boss.isVisible ? [...normal, this.boss] : normal;
   }
 
   enter() {
@@ -263,6 +310,15 @@ export class GameplayScene implements Scene {
       this.hitStopTimer = isCrit ? 0.06 : 0.03;
     };
 
+    // Shared by every regular enemy's melee hit below and by the boss's own attacks (Ground
+    // Slam/Charge/Volley all land through this exact same hook) - one damage-number/particle/
+    // shake treatment for "something hit the player," regardless of the source.
+    const onEnemyHitPlayer = (col: number, row: number, amount: number) => {
+      spawnDamageNumber(col, row, amount, '#ff5252');
+      this.particles.burst(col, row, 6, '#ff5252', { speed: 2.4, life: 0.3, size: 3 });
+      this.camera.shake(6, 0.15);
+    };
+
     this.player.update(dt, this.game.input, this.map, this.livingEnemies, onPlayerHit, (dirX, dirY, opts) => {
       this.projectiles.push(new Projectile(this.player.col, this.player.row, dirX, dirY, opts));
     });
@@ -271,6 +327,11 @@ export class GameplayScene implements Scene {
       p.update(dt, this.livingEnemies, onPlayerHit);
     }
     this.projectiles = this.projectiles.filter((p) => !p.dead);
+
+    for (const ep of this.enemyProjectiles) {
+      ep.update(dt, this.player, onEnemyHitPlayer);
+    }
+    this.enemyProjectiles = this.enemyProjectiles.filter((ep) => !ep.dead);
 
     for (const trap of this.traps) {
       trap.update(dt, this.player, (col, row, amount) => {
@@ -287,9 +348,59 @@ export class GameplayScene implements Scene {
       }
     }
 
-    if (this.stairs.isPlayerOnIt(this.player)) {
+    // On a boss floor, reaching the stairs only actually descends once the boss is dead - the
+    // sealed-arena door already blocks the way back out, but the stairs themselves sit inside
+    // the same room, so this guard is what stops a player from just walking past the fight.
+    const stairsUsable = !this.boss || !this.boss.isAlive;
+    if (stairsUsable && this.stairs.isPlayerOnIt(this.player)) {
       this.descend();
       return;
+    }
+
+    if (this.boss && this.arenaRoom && !this.doorsArmed) {
+      const r = this.arenaRoom;
+      const inside =
+        this.player.col >= r.x && this.player.col < r.x + r.w && this.player.row >= r.y && this.player.row < r.y + r.h;
+      if (inside) {
+        this.map.armDoors();
+        this.doorsArmed = true;
+      }
+    }
+
+    if (this.boss) {
+      const boss = this.boss;
+      boss.update(
+        dt,
+        this.player,
+        this.map,
+        onEnemyHitPlayer,
+        (dirX, dirY, opts) => {
+          this.enemyProjectiles.push(new EnemyProjectile(boss.col, boss.row, dirX, dirY, opts));
+        },
+        (col, row) => {
+          this.camera.shake(10, 0.3);
+          this.particles.burst(col, row, 30, '#ff6b35', { speed: 4, life: 0.6, size: 6 });
+        },
+      );
+
+      if (!boss.isAlive && !this.bossDefeatedHandled) {
+        this.bossDefeatedHandled = true;
+        this.map.openDoors();
+        this.particles.burst(boss.col, boss.row, 40, '#ff6b35', { speed: 4.5, life: 0.8, size: 7, gravity: -1 });
+        this.camera.shake(10, 0.35);
+        this.player.gainXP(boss.xpReward, () => {
+          this.levelUpBanners.push(new LevelUpBanner(this.player.col, this.player.row));
+          this.particles.burst(this.player.col, this.player.row, 24, '#ffe082', {
+            speed: 4,
+            life: 0.7,
+            size: 5,
+            gravity: -1.5,
+          });
+        });
+        // Boss reward (Part 5 of the spec): the same forced-drop path an Elite kill already uses,
+        // plus a rarity floor raised to at least legendary.
+        this.maybeDropLoot(boss.col, boss.row, true, true);
+      }
     }
 
     for (const sp of this.spawnPoints) {
@@ -299,11 +410,7 @@ export class GameplayScene implements Scene {
       // Enemy.update() internally no-ops combat/movement once dead (it only ticks its
       // death-fade timer), so it's always safe - and necessary - to call it unconditionally,
       // including the frame the player's attack (resolved earlier this same frame) just killed it.
-      enemy.update(dt, this.player, this.map, (col, row, amount) => {
-        spawnDamageNumber(col, row, amount, '#ff5252');
-        this.particles.burst(col, row, 6, '#ff5252', { speed: 2.4, life: 0.3, size: 3 });
-        this.camera.shake(6, 0.15);
-      });
+      enemy.update(dt, this.player, this.map, onEnemyHitPlayer);
 
       if (!enemy.isAlive) {
         if (enemy.xpReward > 0) {
@@ -392,9 +499,10 @@ export class GameplayScene implements Scene {
     this.game.scenes.change(new GameplayScene(this.game, this.depth + 1, this.player));
   }
 
-  /** `forceDrop` (Elite kills) skips the "nothing" outcome and the potion branch, guaranteeing
-   * a weapon or armor piece - the standing reward for taking on a tougher fight. */
-  private maybeDropLoot(col: number, row: number, forceDrop = false) {
+  /** `forceDrop` (Elite and boss kills) skips the "nothing" outcome and the potion branch,
+   * guaranteeing a weapon or armor piece. `forceLegendary` (boss kills only) additionally
+   * clamps the roll up to at least legendary - a boss drop should never roll common/magic/rare. */
+  private maybeDropLoot(col: number, row: number, forceDrop = false, forceLegendary = false) {
     const lootMult = this.modifier.lootChanceMult ?? 1;
     const roll = Math.random();
     if (!forceDrop && roll < POTION_DROP_CHANCE * lootMult) {
@@ -413,7 +521,7 @@ export class GameplayScene implements Scene {
     }
     if (!kind) return;
 
-    const pickup = this.createItemPickup(col, row, kind);
+    const pickup = this.createItemPickup(col, row, kind, forceLegendary);
     this.pickups.push(pickup);
     if (pickup.loot?.rarity === 'legendary' || pickup.loot?.rarity === 'mythic') {
       const color = pickup.loot.rarity === 'mythic' ? '#ff3df0' : '#ff6b35';
@@ -424,9 +532,16 @@ export class GameplayScene implements Scene {
 
   /** Rolls a rarity + affixes for a weapon/armor drop, scaled by the current depth so loot
    * found deeper is objectively stronger, not just randomly different (a legendary or Mythic
-   * rolls near the top of every affix's range instead of anywhere in it). */
-  private createItemPickup(col: number, row: number, kind: PickupKind): Pickup {
-    const { rarity, affixCount } = rollRarity(this.depth);
+   * rolls near the top of every affix's range instead of anywhere in it). `forceLegendary` bumps
+   * a common/magic/rare roll up to legendary (used only for the boss's guaranteed drop) - it
+   * never clamps a roll that already came back legendary or mythic down, so the existing
+   * depth-gated Mythic chance still applies on top, unchanged. */
+  private createItemPickup(col: number, row: number, kind: PickupKind, forceLegendary = false): Pickup {
+    let { rarity, affixCount } = rollRarity(this.depth);
+    if (forceLegendary && rarity !== 'legendary' && rarity !== 'mythic') {
+      rarity = 'legendary';
+      affixCount = 4;
+    }
     const depthMult = depthMultiplier(this.depth);
     const quality = rarity === 'legendary' || rarity === 'mythic' ? 0.85 + Math.random() * 0.15 : undefined;
     const affixes = rollAffixes(affixCount, depthMult, quality);
@@ -484,6 +599,7 @@ export class GameplayScene implements Scene {
       ...this.pickups,
       this.stairs,
       ...this.projectiles,
+      ...this.enemyProjectiles,
     ];
     drawables.sort((a, b) => a.row - b.row);
     for (const d of drawables) d.render(ctx, this.camera);

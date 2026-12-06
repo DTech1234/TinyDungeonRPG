@@ -41,6 +41,16 @@ export interface FountainPlacement {
   color: 'blue' | 'red';
 }
 
+/** A corridor tile that connects the forced boss-arena room (milestone 4) to the rest of the
+ * floor - the exact tile(s) GameplayScene seals shut with a door once the player enters the
+ * arena. `side` is which of the room's 4 bounding-box edges this tile sits on, used to pick which
+ * of the 3 door-frame sprites dresses the tile(s) beside it. */
+export interface SealedDoorTile {
+  col: number;
+  row: number;
+  side: 'north' | 'south' | 'east' | 'west';
+}
+
 export function roomCenter(r: Room): { col: number; row: number } {
   return { col: Math.floor(r.x + r.w / 2), row: Math.floor(r.y + r.h / 2) };
 }
@@ -106,6 +116,7 @@ function rollSize(shape: RoomShape): { w: number; h: number } {
  * cramming them into a map that stopped growing years of depth earlier. */
 export function generateDungeon(
   depth = 1,
+  forceBossArena = false,
 ): {
   layout: number[][];
   rooms: Room[];
@@ -113,6 +124,7 @@ export function generateDungeon(
   fountains: FountainPlacement[];
   traps: { col: number; row: number }[];
   roomEntrances: { col: number; row: number }[];
+  bossArenaDoors: SealedDoorTile[];
 } {
   const mapW = Math.min(140, MAP_W + (depth - 1) * 3);
   const mapH = Math.min(100, MAP_H + (depth - 1) * 2);
@@ -128,6 +140,13 @@ export function generateDungeon(
     // attempt instead of losing the room entirely (plain rectangles are the safety net).
     if (!placed && shape !== 'rectangle') tryPlaceRoom(layout, rooms, mapW, mapH, 'rectangle');
   }
+
+  // --- Boss arena (milestone 4, "A Real Boss Fight") - a forced, near-max-size "great hall"
+  // pushed in last (after every normal room-attempt), so it naturally becomes rooms[rooms.length
+  // - 1] - the same slot GameplayScene's existing stairs-room pick already reads from, with zero
+  // change to that logic. It still goes through the normal MST connection pass below like any
+  // other room, so it gets a real corridor (sealed later by GameplayScene/TileMap). ---
+  const bossArenaRoom = forceBossArena ? placeForcedArenaRoom(layout, rooms, mapW, mapH) : undefined;
 
   // Each segment's own straight "spine" (the single-file center line the corridor was walked
   // along, before CORRIDOR_HALF_WIDTH widens it) is kept around for floor-spike trap placement
@@ -153,6 +172,9 @@ export function generateDungeon(
   // a new floor loaded.
   const CRATE_CENTER_CLEARANCE = 1.6;
   for (const room of rooms) {
+    // Keep the boss arena's floor clear of random clutter - it needs open room for Charge's
+    // 6-tile lane, and columns (below) already give it its one deliberate obstacle type.
+    if (room === bossArenaRoom) continue;
     if (room.w * room.h < 36) continue;
     if (Math.random() > 0.5) continue;
     const center = roomCenter(room);
@@ -214,14 +236,19 @@ export function generateDungeon(
   const TRAP_MIN_SPACING = 6;
   const TRAP_ROOM_CENTER_CLEARANCE = 1.6;
   const trapCandidates: { col: number; row: number }[] = [];
+  // Boss arena floors deliberately skip floor-spikes entirely (Part 4 of the boss-fight spec) -
+  // one new hazard timer competing with 3 new attack telegraphs in the player's first boss fight
+  // risks visual noise. rooms.length - 1 is stable here since the arena room (if any) was pushed
+  // once, before buildRoomConnections ran, and nothing reorders `rooms` afterward.
+  const bossArenaIndex = bossArenaRoom ? rooms.length - 1 : -1;
 
   // Corridor-center candidates: the exact middle of each segment's own straight spine, skipping
   // every corridor that touches the spawn room (index 0, whichever edges those happen to be
-  // under the MST-plus-loops connectivity below) so the player's first steps on every floor stay
-  // guaranteed-safe, and skipping any point within 3 tiles of any room's center (keeps traps out
-  // of doorway thresholds).
+  // under the MST-plus-loops connectivity below) or the boss arena room so the player's first
+  // steps - and the arena's own approach corridor - stay hazard-free, and skipping any point
+  // within 3 tiles of any room's center (keeps traps out of doorway thresholds).
   for (const { edge, spine } of corridorSpines) {
-    if (edge.a === 0 || edge.b === 0) continue;
+    if (edge.a === 0 || edge.b === 0 || edge.a === bossArenaIndex || edge.b === bossArenaIndex) continue;
     const mid = spine[Math.floor(spine.length / 2)];
     if (!mid || layout[mid.row]?.[mid.col] !== TILE.PATH) continue;
     const tooCloseToRoom = rooms.some((r) => {
@@ -236,6 +263,7 @@ export function generateDungeon(
   // the room's center/spawn tile, must land on plain floor not already another obstacle) -
   // skips the start room so the player's spawn room also stays hazard-free.
   for (const room of rooms.slice(1)) {
+    if (room === bossArenaRoom) continue;
     if (room.w * room.h < 36) continue;
     const center = roomCenter(room);
     const cx = randInt(room.x + 1, room.x + room.w - 2);
@@ -261,7 +289,56 @@ export function generateDungeon(
     traps.push(candidate);
   }
 
-  return { layout, rooms, columns, fountains, traps, roomEntrances };
+  const bossArenaDoors = bossArenaRoom ? findRoomBoundaryPathTiles(layout, bossArenaRoom, mapW, mapH) : [];
+
+  return { layout, rooms, columns, fountains, traps, roomEntrances, bossArenaDoors };
+}
+
+/** Forces one room onto the map as a near-max-size "great hall" (milestone 4's boss arena) -
+ * same placement/overlap logic as tryPlaceRoom, but with deterministic sizes (shrinking from
+ * IRREGULAR_MAX_W/H down to COMPLEX_MIN rather than a fresh random roll each retry) so it reaches
+ * for the biggest size that actually fits instead of gambling on one random roll. */
+function placeForcedArenaRoom(layout: number[][], rooms: Room[], mapW: number, mapH: number): Room | undefined {
+  for (let w = IRREGULAR_MAX_W, h = IRREGULAR_MAX_H; w >= COMPLEX_MIN && h >= COMPLEX_MIN; w--, h--) {
+    if (w + 3 >= mapW || h + 3 >= mapH) continue;
+    for (let attempt = 0; attempt < PLACEMENT_RETRIES * 2; attempt++) {
+      const x = randInt(1, mapW - w - 2);
+      const y = randInt(1, mapH - h - 2);
+      const room: Room = { x, y, w, h, shape: 'irregular' };
+      if (rooms.some((r) => overlaps(r, room, PADDING))) continue;
+      carveRoom(layout, room);
+      rooms.push(room);
+      return room;
+    }
+  }
+  return undefined;
+}
+
+/** All of a room's bounding-box-perimeter PATH tiles, tagged with which side they're on - the
+ * full doorway opening(s) where a corridor punches through what would otherwise be this room's
+ * wall. Unlike findRoomEntrance (which returns one representative midpoint, used only to anchor
+ * a cosmetic torch), the boss-arena seal (Part 4) needs every one of these tiles plugged, or the
+ * player could just walk around a single sealed tile through its still-open neighbors. */
+function findRoomBoundaryPathTiles(
+  layout: number[][],
+  room: Room,
+  mapW: number,
+  mapH: number,
+): SealedDoorTile[] {
+  const result: SealedDoorTile[] = [];
+  const top = room.y - 1;
+  const bottom = room.y + room.h;
+  const left = room.x - 1;
+  const right = room.x + room.w;
+  for (let col = room.x; col < room.x + room.w; col++) {
+    if (top >= 0 && layout[top][col] === TILE.PATH) result.push({ col, row: top, side: 'north' });
+    if (bottom < mapH && layout[bottom][col] === TILE.PATH) result.push({ col, row: bottom, side: 'south' });
+  }
+  for (let row = room.y; row < room.y + room.h; row++) {
+    if (left >= 0 && layout[row][left] === TILE.PATH) result.push({ col: left, row, side: 'west' });
+    if (right < mapW && layout[row][right] === TILE.PATH) result.push({ col: right, row, side: 'east' });
+  }
+  return result;
 }
 
 export interface RoomEdge {

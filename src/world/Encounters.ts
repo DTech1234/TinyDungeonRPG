@@ -52,7 +52,9 @@ export function damageMult(depth: number): number {
   return Math.pow(DAMAGE_SCALE_BASE, depth - 1);
 }
 
-function healthMult(depth: number): number {
+/** Exported alongside damageMult (see that function's note above) so the boss fight milestone
+ * can ride the exact same compounding curve for its own base stats instead of a third formula. */
+export function healthMult(depth: number): number {
   return Math.pow(HEALTH_SCALE_BASE, depth - 1);
 }
 
@@ -68,6 +70,43 @@ export function spawnPointCount(depth: number): number {
 const RESPAWN_FLOOR_MULT = 0.45;
 function respawnMultiplier(depth: number): number {
   return Math.max(RESPAWN_FLOOR_MULT, 1 - (depth - 1) * 0.025);
+}
+
+// --- Boss floors (milestone 4, "A Real Boss Fight") - every 5th depth, per user sign-off on the
+// spec's own recommended option. Rides the exact healthMult/damageMult curve above, layered with
+// its own base numbers, rather than a third scaling formula. ---
+const BOSS_FLOOR_INTERVAL = 5;
+
+export function isBossFloor(depth: number): boolean {
+  return depth % BOSS_FLOOR_INTERVAL === 0;
+}
+
+const BOSS_BASE_HEALTH = 220;
+const BOSS_BASE_XP = 140;
+export const BOSS_SLAM_BASE_DAMAGE = 14;
+export const BOSS_CHARGE_BASE_DAMAGE = 10;
+export const BOSS_VOLLEY_BASE_DAMAGE = 8;
+
+export function bossHealth(depth: number): number {
+  return Math.round(BOSS_BASE_HEALTH * healthMult(depth));
+}
+
+/** Scales any one of the boss's 3 attack base damages (slam/charge/volley) by the same
+ * damageMult curve every other enemy's damage already rides. */
+export function bossAttackDamage(depth: number, baseDamage: number): number {
+  return Math.round(baseDamage * damageMult(depth));
+}
+
+export function bossXP(depth: number): number {
+  return Math.round(BOSS_BASE_XP * (1 + (depth - 1) * XP_SCALE_PER_DEPTH));
+}
+
+/** Alternates the boss's visual family by depth (user's explicit call: ship both big_demon and
+ * big_zombie now and alternate, rather than one fixed theme or deferring the second) - depth
+ * 5/15/25... -> demon, depth 10/20/30... -> zombie. Both skins share the identical stat/attack kit. */
+export function bossKindForDepth(depth: number): EnemyKind {
+  const cycleIndex = Math.floor(depth / BOSS_FLOOR_INTERVAL) - 1;
+  return cycleIndex % 2 === 0 ? 'boss_demon' : 'boss_zombie';
 }
 
 export function buildSpawnBlueprints(depth: number): SpawnBlueprint[] {

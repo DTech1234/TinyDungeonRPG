@@ -15,6 +15,26 @@ export function drawContained(
   ctx.drawImage(sprite, x + (boxW - w) / 2, y + (boxH - h) / 2, w, h);
 }
 
+/** Shared telegraph-ring draw helper (an expanding/fading stroked circle) - generalized out of
+ * Player's ability-cast ring so Enemy's boss attack telegraphs (Milestone 4) can draw the exact
+ * same "this is about to happen" shape instead of duplicating the stroke/arc code. */
+export function drawTelegraphRing(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  color: string,
+  lineWidth = 3,
+) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(0, radius), 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawHealthBar(
   ctx: CanvasRenderingContext2D,
   x: number,

@@ -389,3 +389,42 @@ glow effect added to src/scenes/GameplayScene.ts (no new art, per Part 6). Two d
 the user's explicit override of the design doc's first-choice recommendation: fountains grant a one-time
 full heal per floor visit (not a continuous heal-aura), and floor-spike traps are placed in room interiors
 in addition to corridors (not corridor-only).
+
+---
+
+Milestone 4 ("A Real Boss Fight") - same pack/license as above (0x72 DungeonTilesetII v1.7, CC0). Adds
+the boss enemy's two visual families and the sealed-arena door set, per docs/milestone-boss-fight.md.
+Per the user's explicit instruction, this integration was done directly by engine-programmer rather than
+routed through pixel-artist first, since the spec had already confirmed (via direct image read) that both
+candidate frame sets exist, are unused, and read as the same flat top-down pack/palette as everything
+else - no new sourcing was needed, only copying already-licensed frames into src/assets/sprites/ (and
+src/assets/sprites/anim/ for the animated ones) and wiring them into Sprites.ts/Animation.ts via the same
+import.meta.glob pattern already used for every other character/prop. Pixel dimensions below were
+confirmed by reading each PNG's IHDR chunk directly (width/height), not eyeballed from a thumbnail - this
+is a lighter-touch check than the full zoomed contact-sheet montages pixel-artist built for Milestones
+1-3, appropriate for "paste in frames the spec already vetted" rather than "source and vet something new."
+
+BOTH boss visual families are implemented and alternate by depth (user's explicit call - not the single-
+family option the design spec offered): big_demon_idle/run_anim_f0-f3.png -> boss_demon, big_zombie_idle/
+run_anim_f0-f3.png -> boss_zombie (src/core/Animation.ts's ENEMY_ANIM, src/world/Encounters.ts's
+bossKindForDepth). Both are 32x36px - same size family as the existing ogre/knight Elite (also 32x36),
+confirming the spec's "a clear step up from an Elite, not a canvas-filling raid boss" expectation. Neither
+has a death/attack/hit animation (same known pack-wide gap as every other enemy) - Enemy.render() already
+falls back to the idle animation's first frame for the death-fade pose for every kind (changed from a
+flat Sprites.ts single-image lookup to reusing ENEMY_ANIM's own frame 0, which Milestone 1's QC already
+confirmed is byte-identical to the old flat PNGs for every existing kind), so no boss-specific death pose
+was needed.
+
+Door set for the sealed boss arena (src/world/TileMap.ts, src/core/Sprites.ts's PropTiles): doors_frame_
+left.png (16x32), doors_frame_right.png (16x32), doors_frame_top.png (32x16), doors_leaf_closed.png
+(32x32), doors_leaf_open.png (32x32). The leaf is drawn directly on the corridor tile(s) that connect the
+forced arena room to the rest of the floor (replacing the normal floor/path render there, same "overlay
+replaces the tile" approach already used for the fountain pieces); the frame pieces are drawn as an
+overlay on the WALL tiles immediately beside the leaf (not a replacement, so no risk of double-drawing a
+stone texture) - frame_left/right flank a doorway in a horizontal wall (the room's north/south edge),
+frame_top caps a doorway in a vertical wall (east/west edge), since this pack has no equivalent "side"
+piece for that orientation. No visual assembly test was built for this pairing (unlike the fountain set's
+composited stack test in Milestone 3) - flag for a playtest check if the frame placement reads oddly at a
+given doorway orientation.
+
+License: same as above - CC0, http://creativecommons.org/publicdomain/zero/1.0/, no attribution required.
