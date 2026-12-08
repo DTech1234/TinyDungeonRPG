@@ -213,6 +213,9 @@ export class GameplayScene implements Scene {
   private hitStopTimer = 0;
   /** Screen rect of the HUD backpack button, set each render (null when hidden on touch). */
   private bagButton: { x: number; y: number; size: number } | null = null;
+  /** HUD skill-bar slots that currently show a "+" (a spare ability point can upgrade them),
+   * set each render - clicking one spends the point right there, no need to open B. */
+  private upgradeSlots: { slot: AbilitySlot; x: number; y: number; size: number }[] = [];
   /** Real seconds left before another hit-stop may start (see HITSTOP_MIN_GAP). */
   private hitStopGap = 0;
   private minimap: Minimap;
@@ -396,6 +399,17 @@ export class GameplayScene implements Scene {
     this.layoutPickupLabels();
 
     const click = this.game.input.consumeClick();
+    const upgradeHit = click && this.upgradeSlots.find((u) => click.x >= u.x - 6 && click.x <= u.x + u.size + 6 && click.y >= u.y - 6 && click.y <= u.y + u.size);
+    if (upgradeHit) {
+      this.player.levelAbility(upgradeHit.slot);
+      SFX.levelUp();
+      const r = this.player.abilityRanks[upgradeHit.slot];
+      const name = this.player.classDef.abilities.find((a) => a.slot === upgradeHit.slot)!.name;
+      this.damageNumbers.push(
+        new DamageNumber(this.player.col, this.player.row - 1, r === 1 ? `${name} unlocked!` : `${name} rank ${r}`, '#8be9a8'),
+      );
+      return;
+    }
     const bag = this.bagButton;
     if (click && bag && click.x >= bag.x && click.x <= bag.x + bag.size && click.y >= bag.y && click.y <= bag.y + bag.size) {
       this.game.scenes.change(new InventoryScene(this.game, this));
@@ -1099,6 +1113,8 @@ export class GameplayScene implements Scene {
     const slotGap = 10;
     const totalSlotsWidth = ABILITY_SLOTS.length * slotSize + (ABILITY_SLOTS.length - 1) * slotGap;
     let slotX = centerX - totalSlotsWidth / 2;
+    this.upgradeSlots = [];
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 220);
     for (const slot of ABILITY_SLOTS) {
       const def = player.classDef.abilities.find((a) => a.slot === slot)!;
       const rank = player.abilityRanks[slot];
@@ -1114,6 +1130,10 @@ export class GameplayScene implements Scene {
         slot,
         rank === 0,
       );
+      if (player.canLevelAbility(slot)) {
+        const sy = barY - slotSize / 2;
+        this.upgradeSlots.push({ slot, x: slotX, y: sy, size: slotSize });
+      }
       slotX += slotSize + slotGap;
     }
 
@@ -1121,6 +1141,37 @@ export class GameplayScene implements Scene {
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.fillStyle = '#fff';
     ctx.fillText('XP', centerX + 140, barY + 5);
+
+    // Upgrade "+" badges and hint are drawn after both orbs so neither covers them.
+    for (const u of this.upgradeSlots) {
+      ctx.strokeStyle = `rgba(139,233,168,${0.4 + 0.6 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(u.x - 2, u.y - 2, u.size + 4, u.size + 4, u.size * 0.24);
+      ctx.stroke();
+      const bx = u.x + u.size - 3;
+      const by = u.y + 3;
+      ctx.beginPath();
+      ctx.arc(bx, by, 9 + pulse * 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#2e9e5b';
+      ctx.fill();
+      ctx.strokeStyle = '#d8ffe4';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(bx - 5, by - 1.5, 10, 3);
+      ctx.fillRect(bx - 1.5, by - 5, 3, 10);
+    }
+    if (player.abilityPoints > 0) {
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      const text = `${player.abilityPoints} ability point${player.abilityPoints === 1 ? '' : 's'} - click + on a skill to upgrade`;
+      const tw = ctx.measureText(text).width;
+      ctx.fillRect(centerX - tw / 2 - 8, barY - 46 - 30, tw + 16, 20);
+      ctx.fillStyle = `rgba(139,233,168,${0.7 + 0.3 * pulse})`;
+      ctx.fillText(text, centerX, barY - 46 - 15);
+    }
 
     this.renderBagButton(ctx, centerX + 200, barY - slotSize / 2, slotSize);
   }
