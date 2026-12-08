@@ -8,7 +8,7 @@ import { CLASSES, type ClassId } from '../entities/Classes';
 
 const CLASS_ORDER: ClassId[] = ['paladin', 'mage', 'archer'];
 /** Classes that can be played right now. Mage/Archer are shown but locked until their
- * ability ranks, skill talents and VFX reach the Paladin's level. */
+ * ability ranks, perks and VFX reach the Paladin's level. */
 const AVAILABLE_CLASSES = new Set<ClassId>(['paladin']);
 const CARD_W = 150;
 const CARD_H = 190;

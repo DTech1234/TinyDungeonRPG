@@ -399,6 +399,11 @@ export class GameplayScene implements Scene {
 
     const click = this.game.input.consumeClick();
     const upgradeHit = click && this.upgradeSlots.find((u) => click.x >= u.x - 6 && click.x <= u.x + u.size + 6 && click.y >= u.y - 6 && click.y <= u.y + u.size);
+    if (upgradeHit && !this.player.canLevelAbility(upgradeHit.slot)) {
+      // Rank is maxed but a perk is affordable: perks need a choice, so open the Skills screen.
+      this.game.scenes.change(new SkillsScene(this.game, this, 'abilities'));
+      return;
+    }
     if (upgradeHit) {
       this.player.levelAbility(upgradeHit.slot);
       SFX.levelUp();
@@ -1129,7 +1134,7 @@ export class GameplayScene implements Scene {
         slot,
         rank === 0,
       );
-      if (player.canLevelAbility(slot)) {
+      if (player.canLevelAbility(slot) || player.canBuyPerk(slot)) {
         const sy = barY - slotSize / 2;
         this.upgradeSlots.push({ slot, x: slotX, y: sy, size: slotSize });
       }
@@ -1165,7 +1170,7 @@ export class GameplayScene implements Scene {
       ctx.font = 'bold 13px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      const text = `${player.abilityPoints} ability point${player.abilityPoints === 1 ? '' : 's'} - click + on a skill to upgrade`;
+      const text = `${player.abilityPoints} ability point${player.abilityPoints === 1 ? '' : 's'} - click + to upgrade a skill or perk`;
       const tw = ctx.measureText(text).width;
       ctx.fillRect(centerX - tw / 2 - 8, barY - 46 - 30, tw + 16, 20);
       ctx.fillStyle = `rgba(139,233,168,${0.7 + 0.3 * pulse})`;

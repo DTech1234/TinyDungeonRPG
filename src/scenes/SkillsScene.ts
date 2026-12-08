@@ -37,7 +37,7 @@ const BRANCHES: { key: TalentBranch; label: string; color: string; nodes: string
 
 export type SkillsTab = 'abilities' | 'talents';
 const SLOTS: AbilitySlot[] = ['Q', 'W', 'E', 'R'];
-/** Row 0 is the ability card, then the three skill talents (node 1, node 2, keystone A, keystone B). */
+/** Row 0 is the ability card, then the ability's perks (perk 1, perk 2, keystone A, keystone B). */
 const ROW_IDS: (SkillNodeId | null)[] = [null, 'n1', 'n2', 'a', 'b'];
 const ABILITY_POINT_COLOR = '#8be9a8';
 const TALENT_POINT_COLOR = '#ffd45e';
@@ -81,7 +81,7 @@ export class SkillsScene implements Scene {
     return { w, h, panelW, panelH, panelX, panelY, tabs };
   }
 
-  /** Abilities tab: the card rect on top of a column and the four skill-talent boxes below it. */
+  /** Abilities tab: the card rect on top of a column and the four perk boxes below it. */
   private column(index: number) {
     const { panelX, panelY, panelW, panelH } = this.layout();
     const colW = panelW / SLOTS.length;
@@ -258,7 +258,10 @@ export class SkillsScene implements Scene {
     ctx.fillStyle = '#f5e6c8';
     ctx.fillText(`${player.classDef.name} - Skills`, panelX + 20, panelY + 34);
 
-    const ap = `${player.abilityPoints} ability point${player.abilityPoints === 1 ? '' : 's'}`;
+    const ap =
+      player.abilityPoints === 0 && player.abilitySinkRemaining() === 0
+        ? 'Abilities maxed'
+        : `${player.abilityPoints} ability point${player.abilityPoints === 1 ? '' : 's'}`;
     const tp = `${player.talentPoints} talent point${player.talentPoints === 1 ? '' : 's'}`;
     ctx.font = 'bold 15px system-ui, sans-serif';
     ctx.textAlign = 'right';
@@ -283,7 +286,7 @@ export class SkillsScene implements Scene {
       ctx.font = 'bold 12px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = active ? '#ffe9a0' : '#a89bc2';
-      ctx.fillText(t === 'abilities' ? 'Abilities (B)' : 'Talents (T)', r.x + r.w / 2, r.y + 18);
+      ctx.fillText(t === 'abilities' ? 'Abilities & Perks (B)' : 'Talents (T)', r.x + r.w / 2, r.y + 18);
     }
 
     if (this.tab === 'abilities') this.renderAbilities(ctx);
@@ -424,7 +427,7 @@ export class SkillsScene implements Scene {
       ctx.textAlign = 'left';
       ctx.font = '10px system-ui, sans-serif';
       ctx.fillStyle = '#c9a84c';
-      ctx.fillText(`Skill talents ${player.skillNodeCount(slot)}/3`, card.x, c.talLabelY);
+      ctx.fillText(`Perks ${player.skillNodeCount(slot)}/3`, card.x, c.talLabelY);
       ctx.fillText('Keystone - pick one, swap free', card.x, c.keyLabelY);
 
       ROW_IDS.forEach((id, row) => {
@@ -465,11 +468,11 @@ export class SkillsScene implements Scene {
           ctx.fillStyle = '#e86a5c';
           status = lock;
         } else if (canBuy) {
-          ctx.fillStyle = swap ? '#8be9a8' : TALENT_POINT_COLOR;
-          status = swap ? 'Click: swap (free)' : 'Click: 1 talent pt';
+          ctx.fillStyle = swap ? '#8be9a8' : ABILITY_POINT_COLOR;
+          status = swap ? 'Click: swap (free)' : 'Click: 1 ability pt';
         } else {
           ctx.fillStyle = '#c9a84c';
-          status = 'Cost: 1 talent pt';
+          status = 'Cost: 1 ability pt';
         }
         const lines = wrapLines(ctx, status, box.w - pad * 2);
         lines.forEach((line, li) => ctx.fillText(line, box.x + pad, box.y + box.h - 6 - (lines.length - 1 - li) * lh));
@@ -482,7 +485,7 @@ export class SkillsScene implements Scene {
       ctx.textAlign = 'center';
       ctx.font = '13px system-ui, sans-serif';
       ctx.fillStyle = '#a89bc2';
-      ctx.fillText('Skill talents coming soon', panelX + panelW / 2, c.card.y + c.card.h + 24);
+      ctx.fillText('Perks coming soon', panelX + panelW / 2, c.card.y + c.card.h + 24);
     }
   }
 

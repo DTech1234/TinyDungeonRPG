@@ -217,7 +217,7 @@ export class Player extends Entity {
   private cooldownRefund = 0;
   private mapRef: TileMap | null = null;
 
-  /** Per-ability talent picks (Skills tab of the talent screen). Keystone 'a'/'b' can be swapped for free. */
+  /** Per-ability perks (Abilities & Perks tab of the Skills screen). Keystone 'a'/'b' can be swapped for free. */
   skillNodes: Record<AbilitySlot, { n1: boolean; n2: boolean; key: null | 'a' | 'b' }> = {
     Q: { n1: false, n2: false, key: null },
     W: { n1: false, n2: false, key: null },
@@ -424,12 +424,33 @@ export class Player extends Entity {
     this.abilityRanks[slot]++;
   }
 
+  /** Ability points still needed to max every rank and buy every perk (3 per ability). Q's
+   * starting rank is free, so a Paladin needs 23 in total and is fully maxed at level 24. */
+  abilitySinkRemaining(): number {
+    const hasPerks = !!SKILL_TREES[this.classDef.id];
+    let left = 0;
+    for (const slot of ['Q', 'W', 'E', 'R'] as AbilitySlot[]) {
+      left += MAX_ABILITY_RANK - this.abilityRanks[slot];
+      if (hasPerks) left += 3 - this.skillNodeCount(slot);
+    }
+    return left;
+  }
+
+  /** True when a spare ability point could buy a perk (not counting free keystone swaps) on this ability. */
+  canBuyPerk(slot: AbilitySlot): boolean {
+    if (this.abilityPoints <= 0 || !SKILL_TREES[this.classDef.id]) return false;
+    const n = this.skillNodes[slot];
+    return (['n1', 'n2', 'a', 'b'] as SkillNodeId[]).some(
+      (id) => !((id === 'a' || id === 'b') && n.key !== null) && this.canSpendSkillNode(slot, id),
+    );
+  }
+
   hasNode(slot: AbilitySlot, id: SkillNodeId): boolean {
     const n = this.skillNodes[slot];
     return id === 'n1' ? n.n1 : id === 'n2' ? n.n2 : n.key === id;
   }
 
-  /** How many of this ability's 3 talent picks (two modifiers + one keystone) are taken. */
+  /** How many of this ability's 3 perks (two modifiers + one keystone) are taken. */
   skillNodeCount(slot: AbilitySlot): number {
     const n = this.skillNodes[slot];
     return (n.n1 ? 1 : 0) + (n.n2 ? 1 : 0) + (n.key ? 1 : 0);
@@ -440,17 +461,17 @@ export class Player extends Entity {
     const name = this.classDef.abilities.find((a) => a.slot === slot)?.name ?? slot;
     const need = SKILL_NODE_MIN_RANK[id];
     if (this.abilityRanks[slot] < need) return `Needs ${name} rank ${need}`;
-    if (id === 'n2' && !this.skillNodes[slot].n1) return 'Needs the first node';
-    if ((id === 'a' || id === 'b') && !this.skillNodes[slot].n2) return 'Needs the second node';
+    if (id === 'n2' && !this.skillNodes[slot].n1) return 'Needs the first perk';
+    if ((id === 'a' || id === 'b') && !this.skillNodes[slot].n2) return 'Needs the second perk';
     return null;
   }
 
   canSpendSkillNode(slot: AbilitySlot, id: SkillNodeId): boolean {
     if (!SKILL_TREES[this.classDef.id]) return false;
     if (this.skillNodeLock(slot, id) !== null || this.hasNode(slot, id)) return false;
-    // Switching an already-chosen keystone is free; every other pick costs a talent point.
+    // Switching an already-chosen keystone is free; every other perk costs an ability point.
     if ((id === 'a' || id === 'b') && this.skillNodes[slot].key !== null) return true;
-    return this.talentPoints > 0;
+    return this.abilityPoints > 0;
   }
 
   spendSkillNode(slot: AbilitySlot, id: SkillNodeId): boolean {
@@ -458,9 +479,9 @@ export class Player extends Entity {
     const n = this.skillNodes[slot];
     if (id === 'n1' || id === 'n2') {
       n[id] = true;
-      this.talentPoints--;
+      this.abilityPoints--;
     } else {
-      if (n.key === null) this.talentPoints--;
+      if (n.key === null) this.abilityPoints--;
       n.key = id;
     }
     return true;
@@ -1325,7 +1346,8 @@ export class Player extends Entity {
       this.health = this.maxHealth;
       this.baseDamage += 2;
       this.talentPoints++;
-      this.abilityPoints++;
+      // Ability points stop once every rank and perk is (or can be) bought - no dead points.
+      if (this.abilityPoints < this.abilitySinkRemaining()) this.abilityPoints++;
       this.xpToNext = Math.round(this.xpToNext * 1.35);
       SFX.levelUp();
       onLevelUp?.();

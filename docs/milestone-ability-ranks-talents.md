@@ -2,6 +2,8 @@
 
 Playtest feedback: "4 abilities, 3 levels each, I don't feel any difference from level 1 to 3. Each ability should connect to the talent tree."
 
+> **Update 2026-12-08 (user decision):** the per-ability nodes are now called **perks** and cost **ability points**, not talent points. Talent points go only to the general Talents tree and keep coming every level. Ability points stop at 23 total (Q rank 1 is free), so a Paladin is fully maxed at level 24. Where this spec says skill nodes cost talent points, that is superseded.
+
 Goal: every rank changes what the ability DOES (behavior + visuals), the ability screen shows exactly what the next rank buys, and talent points can be spent on per-ability modifier nodes.
 
 Status: DRAFT. Items marked **[USER SIGN-OFF]** need the user's choice before code is written.
