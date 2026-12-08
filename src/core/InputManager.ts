@@ -1,3 +1,4 @@
+import { backpackIconUrl } from './BackpackIcon';
 export type AbilitySlot = 'Q' | 'W' | 'E' | 'R';
 
 const SLOT_KEY_CODE: Record<AbilitySlot, string> = {
@@ -166,6 +167,13 @@ export class InputManager {
   private setupInventoryButton() {
     const btn = document.getElementById('inventory-button');
     if (!btn) return;
+    btn.textContent = '';
+    btn.setAttribute('aria-label', 'Inventory');
+    btn.style.backgroundImage = `url(${backpackIconUrl})`;
+    btn.style.backgroundRepeat = 'no-repeat';
+    btn.style.backgroundPosition = 'center';
+    btn.style.backgroundSize = '60%';
+    btn.style.imageRendering = 'pixelated';
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.inventoryJustPressed = true;

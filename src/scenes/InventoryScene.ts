@@ -197,7 +197,10 @@ export class InventoryScene implements Scene {
   private tipRect: Rect | null = null;
   private closed = false;
 
-  constructor(private game: Game, private previous: GameplayScene) {}
+  constructor(private game: Game, private previous: GameplayScene) {
+    // Drop clicks queued during gameplay (e.g. the HUD bag click that opened this screen).
+    game.input.consumeUiClicks();
+  }
 
   exit() {
     const p = this.previous.player;

@@ -34,6 +34,7 @@ import type { Appearance } from '../core/HeroRenderer';
 import { TILE_SIZE } from '../core/Grid';
 import { drawContained } from '../core/renderUtils';
 import { drawOrb, drawAbilitySlot } from '../core/Hud';
+import { backpackIcon } from '../core/BackpackIcon';
 import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
 import { VfxSystem } from '../core/Vfx';
@@ -119,6 +120,8 @@ const HITSTOP_MAX = 0.08;
 const HITSTOP_MIN_GAP = 0.35;
 // Floating text cap - at very high attack speed, the oldest numbers are dropped first.
 const MAX_DAMAGE_NUMBERS = 50;
+/** Same test the CSS uses to show the HTML touch controls. */
+const IS_TOUCH_DEVICE = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 const TORCH_COLOR = '255, 224, 130'; // same warm palette as the player's attack-flash effect
 const TORCH_BREATHE_PERIOD = 1.1; // seconds, per the spec's "slow breathing" brief
 const TORCH_JITTER_INTERVAL = 0.08; // seconds between jitter re-rolls, per the spec
@@ -166,6 +169,8 @@ export class GameplayScene implements Scene {
   private projectiles: Projectile[] = [];
   private enemyProjectiles: EnemyProjectile[] = [];
   private hitStopTimer = 0;
+  /** Screen rect of the HUD backpack button, set each render (null when hidden on touch). */
+  private bagButton: { x: number; y: number; size: number } | null = null;
   /** Real seconds left before another hit-stop may start (see HITSTOP_MIN_GAP). */
   private hitStopGap = 0;
   private minimap: Minimap;
@@ -329,7 +334,11 @@ export class GameplayScene implements Scene {
     this.layoutPickupLabels();
 
     const click = this.game.input.consumeClick();
-    if (click && this.minimap.hitTestCorner(click.x, click.y, this.game.canvas.clientWidth)) {
+    const bag = this.bagButton;
+    if (click && bag && click.x >= bag.x && click.x <= bag.x + bag.size && click.y >= bag.y && click.y <= bag.y + bag.size) {
+      this.game.scenes.change(new InventoryScene(this.game, this));
+      return;
+    } else if (click && this.minimap.hitTestCorner(click.x, click.y, this.game.canvas.clientWidth)) {
       this.minimap.expanded = true;
     } else if (click) {
       const world = this.camera.screenToWorld(click.x, click.y);
@@ -825,7 +834,7 @@ export class GameplayScene implements Scene {
 
     ctx.font = '10px system-ui, sans-serif';
     ctx.fillStyle = '#8a7a9a';
-    ctx.fillText('Click to move/attack - I: inventory - T: talents - B: abilities - M: map - N: minimap', 22, 82);
+    ctx.fillText('Click to move/attack - I or bag: inventory - T: talents - B: abilities - M: map - N: minimap', 22, 82);
 
     // --- Bottom-center: Diablo-style health orb + ability bar ---
     const barY = h - 86;
@@ -863,5 +872,55 @@ export class GameplayScene implements Scene {
     ctx.font = 'bold 11px system-ui, sans-serif';
     ctx.fillStyle = '#fff';
     ctx.fillText('XP', centerX + 140, barY + 5);
+
+    this.renderBagButton(ctx, centerX + 200, barY - slotSize / 2, slotSize);
+  }
+
+  /** Backpack button right of the XP orb: opens the inventory, with a badge counting
+   * unseen new items. Touch devices use the HTML touch button instead (same icon). */
+  private renderBagButton(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+    if (IS_TOUCH_DEVICE) {
+      this.bagButton = null;
+      return;
+    }
+    this.bagButton = { x, y, size };
+    const p = this.game.input.pointer;
+    const hover = !!p && p.x >= x && p.x <= x + size && p.y >= y && p.y <= y + size;
+    const r = size * 0.22;
+    ctx.beginPath();
+    ctx.roundRect(x, y, size, size, r);
+    ctx.fillStyle = hover ? 'rgba(60,40,30,0.92)' : 'rgba(20,14,22,0.85)';
+    ctx.fill();
+    const prev = ctx.imageSmoothingEnabled;
+    ctx.imageSmoothingEnabled = false;
+    const iconSize = 32;
+    ctx.drawImage(backpackIcon, x + (size - iconSize) / 2, y + (size - iconSize) / 2 - (hover ? 1 : 0), iconSize, iconSize);
+    ctx.imageSmoothingEnabled = prev;
+    ctx.strokeStyle = hover ? '#ffe082' : '#c9a84c';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x + 1, y + 1, size - 2, size - 2, r);
+    ctx.stroke();
+    ctx.fillStyle = '#f5e6c8';
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('I', x + size / 2, y + size + 12);
+
+    const newCount =
+      this.player.inventory.filter((i) => i.isNew).length + this.player.armorItems.filter((a) => a.isNew).length;
+    if (newCount > 0) {
+      const bx = x + size - 4;
+      const by = y + 4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 9, 0, Math.PI * 2);
+      ctx.fillStyle = '#d33a3a';
+      ctx.fill();
+      ctx.strokeStyle = '#1a1326';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 10px system-ui, sans-serif';
+      ctx.fillText(newCount > 9 ? '9+' : String(newCount), bx, by + 3.5);
+    }
   }
 }
