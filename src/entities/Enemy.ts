@@ -179,6 +179,12 @@ export class Enemy extends Entity {
   private isMoving = false;
   private speed: number;
 
+  // --- Status effects (stun / slow / bleed). Elites and bosses get reduced durations/strengths. ---
+  private stunTimer = 0;
+  private slowTimer = 0;
+  private slowMult = 1;
+  private bleed: { dps: number; time: number; tick: number; heal: number } | null = null;
+
   // --- Boss-only state (milestone 4) - unused/inert for every non-boss kind. ---
   private bossPhase: 1 | 2 = 1;
   private bossStaggerTimer = 0;
@@ -253,6 +259,100 @@ export class Enemy extends Entity {
     return this.health > 0;
   }
 
+  get isStunned() {
+    return this.stunTimer > 0;
+  }
+
+  private get moveFactor(): number {
+    return this.slowTimer > 0 ? this.slowMult : 1;
+  }
+
+  /** Stops the enemy acting for `seconds` (elite x0.5, boss x0.25 - bosses can't be stun-locked). */
+  applyStun(seconds: number) {
+    const scale = this.isBoss ? 0.25 : this.elite ? 0.5 : 1;
+    this.stunTimer = Math.max(this.stunTimer, seconds * scale);
+  }
+
+  /** Multiplies move speed by `mult` (0.6 = 40% slower) for `seconds`. Strongest wins, timer refreshes; bosses get half the strength. */
+  applySlow(mult: number, seconds: number) {
+    const m = this.isBoss ? 1 - (1 - mult) * 0.5 : mult;
+    if (this.slowTimer <= 0 || m <= this.slowMult) this.slowMult = m;
+    this.slowTimer = Math.max(this.slowTimer, seconds);
+  }
+
+  /** Bleed damage over time (ticks every 0.5s); re-applying refreshes it with the stronger dps. `heal` = fraction of each tick returned to the player. */
+  applyBleed(dps: number, seconds: number, heal = 0) {
+    if (this.bleed) {
+      this.bleed.dps = Math.max(this.bleed.dps, dps);
+      this.bleed.time = Math.max(this.bleed.time, seconds);
+      this.bleed.heal = Math.max(this.bleed.heal, heal);
+    } else {
+      this.bleed = { dps, time: seconds, tick: 0.5, heal };
+    }
+  }
+
+  /** Counts statuses down and applies bleed ticks. Call once per frame before update(). */
+  tickStatuses(dt: number, onBleedTick?: (enemy: Enemy, amount: number, healFraction: number) => void) {
+    if (!this.isAlive) return;
+    this.stunTimer = Math.max(0, this.stunTimer - dt);
+    this.slowTimer = Math.max(0, this.slowTimer - dt);
+    if (this.slowTimer === 0) this.slowMult = 1;
+    const bleed = this.bleed;
+    if (!bleed) return;
+    bleed.time -= dt;
+    bleed.tick -= dt;
+    while (bleed.tick <= 0 && this.isAlive) {
+      bleed.tick += 0.5;
+      const amount = Math.max(1, Math.round(bleed.dps * 0.5));
+      this.takeDamage(amount, undefined, undefined, true);
+      onBleedTick?.(this, amount, bleed.heal);
+    }
+    if (bleed.time <= 0) this.bleed = null;
+  }
+
+  /** Instantly moves the enemy by (dx,dy) tiles, stopping at walls; shows it as a quick slide. Bosses are immune, elites move half as far. Returns tiles moved. */
+  displace(dx: number, dy: number, map: TileMap): number {
+    if (this.isBoss) return 0;
+    const f = this.elite ? 0.5 : 1;
+    const len = Math.hypot(dx, dy) * f;
+    if (len < 0.01) return 0;
+    const ux = (dx * f) / len;
+    const uy = (dy * f) / len;
+    const startCol = this.col;
+    const startRow = this.row;
+    const steps = Math.max(1, Math.ceil(len / 0.2));
+    for (let i = 1; i <= steps; i++) {
+      const t = (len * i) / steps;
+      const nc = startCol + ux * t;
+      const nr = startRow + uy * t;
+      if (!map.isWalkable(Math.round(nc), Math.round(nr))) break;
+      this.col = nc;
+      this.row = nr;
+    }
+    const moved = Math.hypot(this.col - startCol, this.row - startRow);
+    this.knockbackX += (startCol - this.col) * TILE_SIZE;
+    this.knockbackY += (startRow - this.row) * TILE_SIZE;
+    return moved;
+  }
+
+  /** Pulls the enemy toward a point until it is `toDist` tiles from it (never past it). */
+  pullToward(col: number, row: number, toDist: number, map: TileMap) {
+    const dx = col - this.col;
+    const dy = row - this.row;
+    const d = Math.hypot(dx, dy);
+    if (d <= toDist || d < 0.01) return;
+    const move = d - toDist;
+    this.displace((dx / d) * move, (dy / d) * move, map);
+  }
+
+  /** Pushes the enemy `dist` tiles directly away from a point. */
+  pushFrom(col: number, row: number, dist: number, map: TileMap) {
+    const dx = this.col - col;
+    const dy = this.row - row;
+    const d = Math.hypot(dx, dy) || 1;
+    this.displace((dx / d) * dist, (dy / d) * dist, map);
+  }
+
   /** True while the death-fade animation is still playing, so a corpse keeps rendering briefly. */
   get isVisible() {
     return this.isAlive || this.deathTimer < DEATH_ANIM_TIME;
@@ -277,6 +377,11 @@ export class Enemy extends Entity {
       return;
     }
     if (!player.isAlive) return;
+
+    if (this.stunTimer > 0) {
+      this.isMoving = false;
+      return;
+    }
 
     if (this.isBoss) {
       this.updateBoss(dt, player, map, onDamageDealt, onSpawnProjectile, onPhaseTransition);
@@ -303,8 +408,8 @@ export class Enemy extends Entity {
     if (dist <= DETECT_RANGE && dist > 0.01) {
       const dirX = dx / dist;
       const dirY = dy / dist;
-      const nextCol = this.col + dirX * this.speed * dt;
-      const nextRow = this.row + dirY * this.speed * dt;
+      const nextCol = this.col + dirX * this.speed * this.moveFactor * dt;
+      const nextRow = this.row + dirY * this.speed * this.moveFactor * dt;
       let moved = false;
       if (map.isWalkable(Math.round(nextCol), Math.round(this.row))) {
         this.col = nextCol;
@@ -388,7 +493,7 @@ export class Enemy extends Entity {
       const wlen = Math.hypot(wdx, wdy) || 1;
       const dirX = wdx / wlen;
       const dirY = wdy / wlen;
-      const step = Math.min(this.speed * speedMult * dt, wlen);
+      const step = Math.min(this.speed * speedMult * this.moveFactor * dt, wlen);
       let moved = false;
       if (map.isWalkable(Math.round(this.col + dirX * step), Math.round(this.row))) {
         this.col += dirX * step;
@@ -546,11 +651,12 @@ export class Enemy extends Entity {
     return { endCol: col, endRow: row, distance: Math.max(0.5, traveled) };
   }
 
-  takeDamage(amount: number, fromCol?: number, fromRow?: number) {
+  /** `silent` (damage over time) skips the white hit-flash. */
+  takeDamage(amount: number, fromCol?: number, fromRow?: number, silent = false) {
     const wasAlive = this.isAlive;
     const reduced = this.elite === 'shielded' ? amount * (1 - ELITE_SHIELDED_REDUCTION) : amount;
     this.health = Math.max(0, this.health - reduced);
-    this.hitFlashTimer = HIT_FLASH_TIME;
+    if (!silent) this.hitFlashTimer = HIT_FLASH_TIME;
     if (fromCol !== undefined && fromRow !== undefined) {
       const dx = this.col - fromCol;
       const dy = this.row - fromRow;
@@ -621,7 +727,37 @@ export class Enemy extends Entity {
       ctx.fillStyle = `rgba(255,255,255,${alpha})`;
       ctx.fillRect(-w / 2, -h, w, h);
     }
+    if (this.stunTimer > 0 || this.slowTimer > 0 || this.bleed) {
+      ctx.globalCompositeOperation = 'source-atop';
+      if (this.slowTimer > 0) {
+        ctx.fillStyle = 'rgba(90,150,255,0.3)';
+        ctx.fillRect(-w / 2, -h, w, h);
+      }
+      if (this.bleed) {
+        ctx.fillStyle = `rgba(210,30,40,${0.2 + 0.12 * Math.sin(this.animTimer * 8)})`;
+        ctx.fillRect(-w / 2, -h, w, h);
+      }
+      if (this.stunTimer > 0) {
+        ctx.fillStyle = 'rgba(255,240,120,0.22)';
+        ctx.fillRect(-w / 2, -h, w, h);
+      }
+    }
     ctx.restore();
+
+    if (this.stunTimer > 0) {
+      ctx.save();
+      ctx.fillStyle = '#ffe45c';
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 3; i++) {
+        const ang = this.animTimer * 6 + (i * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.arc(x + Math.cos(ang) * 14, y - h + 2 + Math.sin(ang) * 5, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     if (this.elite) {
       ctx.save();

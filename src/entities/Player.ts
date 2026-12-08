@@ -23,7 +23,9 @@ import {
 } from '../world/Loot';
 import type { Rarity } from '../core/UiPanel';
 import { ARMOR_SLOTS, type ArmorItem, type ArmorSlot, type ItemMark } from './Equipment';
-import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef } from './Classes';
+import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef, type AbilityDef, type RankDef } from './Classes';
+import { SKILL_TREES, SKILL_NODE_MIN_RANK, type SkillNodeId } from './SkillNodes';
+import { zoneContains, distToSegment, renderZone, type GroundZone } from './GroundZone';
 import { getHeroFrames, heroFrame, heroGearFromEquipment, defaultAppearance, type Appearance, type HeroFrameSet } from '../core/HeroRenderer';
 import { itemIcon, skillIcon } from '../core/Icons';
 import { TILE_SIZE } from '../core/Grid';
@@ -59,6 +61,7 @@ const SPIN_TIME = 0.25; // Cleave 360
 const SPIN_DY = -12; // pixel offset of the spin/cleave ring centre from the world point (near the waist)
 const DASH_RENDER_TIME = 0.14; // visual glide from dash start to end (the move itself is instant)
 const DOME_RADIUS = 54;
+const MAX_ZONES = 6;
 const DOME_FADE_TIME = 0.3;
 const ENEMY_BODY_DY = -16;
 
@@ -137,6 +140,9 @@ export class Player extends Entity {
    * when the cursor is off the canvas). Aimed abilities (Paladin Charge) head toward it. */
   aimPoint: { col: number; row: number } | null = null;
 
+  /** Floating number without hit-stop/shake - set by the scene; used for zone ticks and reflected damage. */
+  softHit: ((col: number, row: number, amount: number, color: string) => void) | null = null;
+
   readonly classDef: ClassDef;
 
   inventory: InventoryItem[] = [
@@ -189,6 +195,35 @@ export class Player extends Entity {
   private guardAge = 0;
   private guardVfx = false;
   private guardReduction = 0;
+  private guardRank = 0;
+  /** Extra Shield Wall state (reflect, end-of-wall effect, damage the wall absorbed); null for non-ranked guards. */
+  private guardCfg: {
+    reflect: number;
+    knockAttacker: boolean;
+    shockRadius: number;
+    burstRadius: number;
+    burstStun: number;
+    burstDmg: number;
+    burstStored: number;
+    secondWind: boolean;
+    domeScale: number;
+    stored: number;
+    healed: number;
+  } | null = null;
+  private zones: GroundZone[] = [];
+  private zoneMoveBonus = 0;
+  private zoneAtkBonus = 0;
+  private casting = false;
+  private cooldownRefund = 0;
+  private mapRef: TileMap | null = null;
+
+  /** Per-ability talent picks (Skills tab of the talent screen). Keystone 'a'/'b' can be swapped for free. */
+  skillNodes: Record<AbilitySlot, { n1: boolean; n2: boolean; key: null | 'a' | 'b' }> = {
+    Q: { n1: false, n2: false, key: null },
+    W: { n1: false, n2: false, key: null },
+    E: { n1: false, n2: false, key: null },
+    R: { n1: false, n2: false, key: null },
+  };
   private invulnerableTimer = 0;
   private abilityRingTimer = 0;
   private speedToggleActive = false;
@@ -256,6 +291,9 @@ export class Player extends Entity {
     this.lastSafeRow = row;
     this.moveTarget = null;
     this.attackTarget = null;
+    this.zones = [];
+    this.zoneMoveBonus = 0;
+    this.zoneAtkBonus = 0;
   }
 
   get equippedItem(): InventoryItem {
@@ -308,7 +346,7 @@ export class Player extends Entity {
   }
 
   get attackSpeedBonus(): number {
-    return (this.talentRanks.offense >= 3 ? 0.15 : 0) + this.affixValue('attackSpeed') / 100;
+    return (this.talentRanks.offense >= 3 ? 0.15 : 0) + this.affixValue('attackSpeed') / 100 + this.zoneAtkBonus;
   }
 
   get lifestealPercent(): number {
@@ -340,7 +378,7 @@ export class Player extends Entity {
     if (this.talentRanks.utility >= 4) bonus += 0.15;
     // Same soft-cap rationale as bonusDamagePercent above: +0.20 ceiling instead of forever.
     bonus += Math.min(10, Math.max(0, this.talentRanks.utility - 4)) * 0.02;
-    return bonus + this.affixValue('moveSpeed') / 100 + this.speedToggleBonus;
+    return bonus + this.affixValue('moveSpeed') / 100 + this.speedToggleBonus + this.zoneMoveBonus;
   }
 
   get cooldownReduction(): number {
@@ -386,10 +424,62 @@ export class Player extends Entity {
     this.abilityRanks[slot]++;
   }
 
-  getAbilityCooldownRatio(slot: AbilitySlot): number {
+  hasNode(slot: AbilitySlot, id: SkillNodeId): boolean {
+    const n = this.skillNodes[slot];
+    return id === 'n1' ? n.n1 : id === 'n2' ? n.n2 : n.key === id;
+  }
+
+  /** How many of this ability's 3 talent picks (two modifiers + one keystone) are taken. */
+  skillNodeCount(slot: AbilitySlot): number {
+    const n = this.skillNodes[slot];
+    return (n.n1 ? 1 : 0) + (n.n2 ? 1 : 0) + (n.key ? 1 : 0);
+  }
+
+  /** Why a skill node can't be taken right now (rank / order), or null if it only needs a point. */
+  skillNodeLock(slot: AbilitySlot, id: SkillNodeId): string | null {
+    const name = this.classDef.abilities.find((a) => a.slot === slot)?.name ?? slot;
+    const need = SKILL_NODE_MIN_RANK[id];
+    if (this.abilityRanks[slot] < need) return `Needs ${name} rank ${need}`;
+    if (id === 'n2' && !this.skillNodes[slot].n1) return 'Needs the first node';
+    if ((id === 'a' || id === 'b') && !this.skillNodes[slot].n2) return 'Needs the second node';
+    return null;
+  }
+
+  canSpendSkillNode(slot: AbilitySlot, id: SkillNodeId): boolean {
+    if (!SKILL_TREES[this.classDef.id]) return false;
+    if (this.skillNodeLock(slot, id) !== null || this.hasNode(slot, id)) return false;
+    // Switching an already-chosen keystone is free; every other pick costs a talent point.
+    if ((id === 'a' || id === 'b') && this.skillNodes[slot].key !== null) return true;
+    return this.talentPoints > 0;
+  }
+
+  spendSkillNode(slot: AbilitySlot, id: SkillNodeId): boolean {
+    if (!this.canSpendSkillNode(slot, id)) return false;
+    const n = this.skillNodes[slot];
+    if (id === 'n1' || id === 'n2') {
+      n[id] = true;
+      this.talentPoints--;
+    } else {
+      if (n.key === null) this.talentPoints--;
+      n.key = id;
+    }
+    return true;
+  }
+
+  /** Effective cooldown (seconds) of an ability at its current rank, after talent nodes and cooldown reduction. */
+  abilityCooldown(slot: AbilitySlot): number {
     const def = this.classDef.abilities.find((a) => a.slot === slot);
     if (!def) return 0;
-    return Math.min(1, this.abilityCooldownTimers[slot] / (def.cooldown * (1 - this.cooldownReduction)));
+    const rank = this.abilityRanks[slot];
+    let base = def.ranks && rank > 0 ? def.ranks[rank - 1].cooldown : def.cooldown;
+    if (slot === 'Q' && this.hasNode('Q', 'n1')) base -= 0.5;
+    if (slot === 'R' && this.hasNode('R', 'b')) base -= 4;
+    return Math.max(0.5, base) * (1 - this.cooldownReduction);
+  }
+
+  getAbilityCooldownRatio(slot: AbilitySlot): number {
+    if (!this.classDef.abilities.some((a) => a.slot === slot)) return 0;
+    return Math.min(1, this.abilityCooldownTimers[slot] / this.abilityCooldown(slot));
   }
 
   get isBlocking() {
@@ -439,6 +529,9 @@ export class Player extends Entity {
       this.row = this.lastSafeRow;
     }
 
+    this.mapRef = map;
+    this.updateZones(dt, enemies);
+
     if (this.attackTarget && !this.attackTarget.isAlive) this.attackTarget = null;
 
     let move = input.getMoveVector();
@@ -482,7 +575,9 @@ export class Player extends Entity {
 
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - dt);
     this.attackFlashTimer = Math.max(0, this.attackFlashTimer - dt);
+    const guardWasUp = this.guardTimer > 0;
     this.guardTimer = Math.max(0, this.guardTimer - dt);
+    if (guardWasUp && this.guardTimer === 0) this.endGuard(enemies, onDamageDealt);
     this.invulnerableTimer = Math.max(0, this.invulnerableTimer - dt);
     this.abilityRingTimer = Math.max(0, this.abilityRingTimer - dt);
     this.speedToggleCooldownTimer = Math.max(0, this.speedToggleCooldownTimer - dt);
@@ -521,8 +616,11 @@ export class Player extends Entity {
       if (this.abilityCooldownTimers[slot] > 0) continue;
       const def = this.classDef.abilities.find((a) => a.slot === slot);
       if (!def) continue;
+      this.cooldownRefund = 0;
+      this.casting = true;
       this.performAbility(slot, enemies, map, onDamageDealt, onSpawnProjectile);
-      this.abilityCooldownTimers[slot] = def.cooldown * (1 - this.cooldownReduction);
+      this.casting = false;
+      this.abilityCooldownTimers[slot] = Math.max(0, this.abilityCooldown(slot) - this.cooldownRefund);
     }
   }
 
@@ -618,7 +716,7 @@ export class Player extends Entity {
   }
 
   /** Charge: pale-gold afterimages that appear as the glide passes them, dust, speed lines, and a bash on arrival. */
-  private chargeVfx(fromCol: number, fromRow: number) {
+  private chargeVfx(fromCol: number, fromRow: number, rank: number) {
     const vfx = this.vfx;
     if (!vfx) return;
     this.dashFrom = { col: fromCol, row: fromRow };
@@ -633,7 +731,8 @@ export class Player extends Entity {
     vfx.speedStreaks(fromCol, fromRow, dirX, dirY, dist);
     const img = this.currentFrame;
     const flip = this.facing.x < -0.1;
-    const ghosts = 5;
+    const ghosts = [5, 7, 9][rank - 1] ?? 5;
+    const ghostColor = ['rgba(255,226,140,0.85)', 'rgba(255,205,70,0.92)', 'rgba(255,250,225,0.95)'][rank - 1] ?? 'rgba(255,226,140,0.85)';
     for (let i = 0; i < ghosts; i++) {
       const f = i / ghosts;
       const col = fromCol + dx * f;
@@ -647,7 +746,7 @@ export class Player extends Entity {
           w: SPRITE_WIDTH,
           h: SPRITE_HEIGHT,
           feetDy: GROUND_OFFSET,
-          color: 'rgba(255,226,140,0.85)',
+          color: ghostColor,
           alpha: 0.6,
           life: 0.2 + i * 0.03,
         });
@@ -656,19 +755,19 @@ export class Player extends Entity {
     const endCol = this.col;
     const endRow = this.row;
     vfx.later(DASH_RENDER_TIME, () => {
-      vfx.shieldBash(endCol, endRow, dirX, dirY);
-      vfx.shake(3, 0.1);
+      vfx.shieldBash(endCol, endRow, dirX, dirY, [1, 1.3, 1.6][rank - 1] ?? 1);
+      vfx.shake([3, 4, 6][rank - 1] ?? 3, 0.1);
     });
   }
 
-  private consecrationVfx(radiusTiles: number) {
+  private consecrationVfx(radiusTiles: number, stats: Record<string, number>) {
     const vfx = this.vfx;
     if (!vfx) return;
     vfx.glyph(this.col, this.row, radiusTiles);
-    vfx.pillar(this.col, this.row);
-    vfx.motes(this.col, this.row, radiusTiles);
-    vfx.tint(255, 205, 120, 0.16, 0.7);
-    vfx.shake(6, 0.25);
+    vfx.pillar(this.col, this.row, stats.pillar ?? 1);
+    vfx.motes(this.col, this.row, radiusTiles, 1.0, stats.motes ?? 1);
+    vfx.tint(255, 205, 120, stats.tint ?? 0.16, 0.7);
+    vfx.shake(stats.shake ?? 6, 0.25);
   }
 
   private rollDamage(): { amount: number; isCrit: boolean } {
@@ -745,6 +844,14 @@ export class Player extends Entity {
   /** Mythic "Thorns" proc - reflects a cut of a melee attacker's own damage back at it,
    * called by Enemy right after it lands a hit on the player. */
   applyThorns(attacker: Enemy) {
+    const cfg = this.guardCfg;
+    if (cfg && cfg.reflect > 0 && this.isBlocking) {
+      const reflected = Math.max(1, Math.round(attacker.damage * cfg.reflect));
+      attacker.takeDamage(reflected, this.col, this.row);
+      this.softHit?.(attacker.col, attacker.row, reflected, '#ffe082');
+      this.vfx?.impact(attacker.col, attacker.row, ENEMY_BODY_DY, Math.atan2(attacker.row - this.row, attacker.col - this.col), false);
+      if (cfg.knockAttacker && this.mapRef) attacker.pushFrom(this.col, this.row, 1, this.mapRef);
+    }
     if (!this.mythicEffects.includes('thorns')) return;
     const reflect = Math.max(1, Math.round(attacker.damage * 0.3));
     attacker.takeDamage(reflect, this.col, this.row);
@@ -760,33 +867,22 @@ export class Player extends Entity {
     onSpawnProjectile?: SpawnProjectileHook,
   ) {
     const def = this.classDef.abilities.find((a) => a.slot === slot)!;
+    if (def.ranks) {
+      this.performRanked(slot, def, enemies, map, onDamageDealt);
+      return;
+    }
     const rank = this.abilityRanks[slot];
     const effect = def.effect;
-    const vfxId = this.vfx ? def.vfx : undefined;
 
     switch (effect.shape) {
+      case 'ranked':
+        break;
       case 'dash': {
         const distance = effect.baseDistance + (rank - 1) * effect.perRankDistance;
-        const fromCol = this.col;
-        const fromRow = this.row;
-        if (vfxId === 'charge') SFX.whoosh();
-        else SFX.dash();
-        // Charge goes toward the cursor and stops on it if it's closer than the max range;
-        // without a mouse (touch) it keeps the old behaviour - full range along facing.
-        let dashDistance = distance;
-        if (vfxId === 'charge' && this.aimPoint) {
-          const ax = this.aimPoint.col - this.col;
-          const ay = this.aimPoint.row - this.row;
-          const aimDist = Math.hypot(ax, ay);
-          if (aimDist > 0.3) {
-            this.facing = { x: ax / aimDist, y: ay / aimDist };
-            dashDistance = Math.min(distance, Math.max(aimDist, 1));
-          }
-        }
-        this.performDash(map, dashDistance);
+        SFX.dash();
+        this.performDash(map, distance);
         this.invulnerableTimer = effect.invulnTime;
-        if (vfxId === 'charge') this.chargeVfx(fromCol, fromRow);
-        else this.abilityRingTimer = 0.25;
+        this.abilityRingTimer = 0.25;
         break;
       }
       case 'guard': {
@@ -795,22 +891,15 @@ export class Player extends Entity {
         SFX.block();
         this.guardTimer = duration;
         this.guardAge = 0;
-        this.guardVfx = vfxId === 'shieldWall';
+        this.guardVfx = false;
+        this.guardCfg = null;
         this.guardReduction = reduction;
         break;
       }
       case 'nova': {
         const dmgMult = effect.baseDamageMult + (rank - 1) * effect.perRankDamageMult;
-        if (vfxId === 'cleave') {
-          SFX.swingHeavy();
-          this.startSpin(effect.radius);
-        } else if (vfxId === 'consecration') {
-          SFX.holyBell();
-          this.consecrationVfx(effect.radius);
-        } else {
-          this.abilityRingTimer = 0.3;
-          SFX.swing();
-        }
+        this.abilityRingTimer = 0.3;
+        SFX.swing();
         for (const enemy of enemies) {
           if (!enemy.isAlive) continue;
           const dist = Math.hypot(enemy.col - this.col, enemy.row - this.row);
@@ -821,18 +910,9 @@ export class Player extends Entity {
           this.applyLifesteal(novaAmount);
           SFX.hit(isCrit);
           onDamageDealt?.(enemy.col, enemy.row, novaAmount, isCrit);
-          if (vfxId === 'cleave') this.cleaveHitVfx(enemy, isCrit);
-          else if (vfxId === 'consecration') this.meleeHitVfx(enemy, isCrit, 0.08 + (dist / effect.radius) * 0.2, 0.03, 0.06);
         }
         if (effect.baseHealPercent) {
-          const healPercent = effect.baseHealPercent + (rank - 1) * (effect.perRankHealPercent ?? 0);
-          const amount = this.maxHealth * healPercent;
-          const healed = Math.min(amount, this.maxHealth - this.health);
-          this.heal(amount);
-          if (vfxId === 'consecration') {
-            this.vfx?.healGlow(this);
-            if (healed >= 1) this.vfx?.floatText(this.col, this.row - 0.9, `+${Math.round(healed)}`, '#8be9a8');
-          }
+          this.heal(this.maxHealth * (effect.baseHealPercent + (rank - 1) * (effect.perRankHealPercent ?? 0)));
         }
         break;
       }
@@ -859,6 +939,354 @@ export class Player extends Entity {
         break;
       }
     }
+  }
+
+  private later(delay: number, fn: () => void) {
+    if (this.vfx) this.vfx.later(delay, fn);
+    else fn();
+  }
+
+  /** Shortens the cooldown of the ability being cast (applied after the cast) or, from a delayed effect, the running cooldown. */
+  private refundCooldown(slot: AbilitySlot, seconds: number) {
+    if (this.casting) this.cooldownRefund += seconds;
+    else this.abilityCooldownTimers[slot] = Math.max(0, this.abilityCooldownTimers[slot] - seconds);
+  }
+
+  /** Executor for abilities defined by a per-rank table (Paladin today): rank stats plus talent-node modifiers. */
+  private performRanked(slot: AbilitySlot, def: AbilityDef, enemies: Enemy[], map: TileMap, onDamageDealt?: DamageHook) {
+    if (def.effect.shape !== 'ranked') return;
+    const rank = this.abilityRanks[slot];
+    const rankDef: RankDef = def.ranks![rank - 1];
+    switch (def.effect.kind) {
+      case 'dash':
+        this.performCharge(slot, rank, rankDef.stats, enemies, map, onDamageDealt);
+        break;
+      case 'guard':
+        this.performShieldWall(rank, rankDef.stats);
+        break;
+      case 'nova':
+        if (def.vfx === 'cleave') this.performCleave(slot, rank, rankDef.stats, enemies, map, onDamageDealt);
+        else this.performConsecration(rank, rankDef.stats, enemies, onDamageDealt);
+        break;
+    }
+  }
+
+  /** Charge: dash toward the cursor (stopping on it if closer than max range), hurting enemies in the lane, stunning on arrival and leaving a holy trail. */
+  private performCharge(
+    slot: AbilitySlot,
+    rank: number,
+    stats: Record<string, number>,
+    enemies: Enemy[],
+    map: TileMap,
+    onDamageDealt?: DamageHook,
+  ) {
+    const fromCol = this.col;
+    const fromRow = this.row;
+    const maxDistance = stats.distance + (this.hasNode('Q', 'n1') ? 1 : 0);
+    SFX.whoosh();
+    let dashDistance = maxDistance;
+    if (this.aimPoint) {
+      const ax = this.aimPoint.col - this.col;
+      const ay = this.aimPoint.row - this.row;
+      const aimDist = Math.hypot(ax, ay);
+      if (aimDist > 0.3) {
+        this.facing = { x: ax / aimDist, y: ay / aimDist };
+        dashDistance = Math.min(maxDistance, Math.max(aimDist, 1));
+      }
+    }
+    this.performDash(map, dashDistance);
+    this.invulnerableTimer = stats.invuln;
+    const endCol = this.col;
+    const endRow = this.row;
+    const travelled = Math.hypot(endCol - fromCol, endRow - fromRow);
+
+    const relentless = this.hasNode('Q', 'b');
+    if (travelled > 0.3) {
+      for (const enemy of enemies) {
+        if (!enemy.isAlive) continue;
+        if (distToSegment(enemy.col, enemy.row, fromCol, fromRow, endCol, endRow) > 0.8) continue;
+        const { amount, isCrit } = this.rollDamage();
+        const hit = Math.max(1, Math.round(amount * stats.pathDmg));
+        enemy.takeDamage(hit, fromCol, fromRow);
+        this.applyLifesteal(hit);
+        SFX.hit(isCrit);
+        onDamageDealt?.(enemy.col, enemy.row, hit, isCrit);
+        const along = Math.hypot(enemy.col - fromCol, enemy.row - fromRow) / travelled;
+        if (this.hasMeleeVfx) this.meleeHitVfx(enemy, isCrit, DASH_RENDER_TIME * Math.min(1, along), 0.03, 0.06);
+        if (!enemy.isAlive && relentless) this.refundCooldown(slot, Infinity);
+      }
+    }
+
+    const stunRadius = (stats.stunRadius ?? 0) * (this.hasNode('Q', 'n2') ? 1.5 : 1);
+    if (stats.stunTime && stunRadius > 0) {
+      const crashing = this.hasNode('Q', 'n2');
+      for (const enemy of enemies) {
+        if (!enemy.isAlive) continue;
+        if (Math.hypot(enemy.col - endCol, enemy.row - endRow) > stunRadius) continue;
+        if (crashing) {
+          const { amount, isCrit } = this.rollDamage();
+          enemy.takeDamage(amount, endCol, endRow);
+          this.applyLifesteal(amount);
+          SFX.hit(isCrit);
+          onDamageDealt?.(enemy.col, enemy.row, amount, isCrit);
+        }
+        enemy.applyStun(stats.stunTime);
+      }
+      this.later(DASH_RENDER_TIME, () => this.vfx?.ring(endCol, endRow, stunRadius, 0.3));
+    }
+
+    if (stats.trailTime && travelled > 0.3) {
+      const blazer = this.hasNode('Q', 'a');
+      const time = stats.trailTime * (blazer ? 2 : 1);
+      this.addZone({
+        kind: 'trail',
+        col: fromCol,
+        row: fromRow,
+        col2: endCol,
+        row2: endRow,
+        radius: 0.7,
+        life: time,
+        maxLife: time,
+        tickEvery: 0,
+        tickTimer: 0,
+        dmgMult: 0,
+        healPct: 0,
+        slowMult: 1 - (stats.trailSlow ?? 0),
+        playerMoveBonus: blazer ? 0.4 : (stats.trailSpeed ?? 0),
+        playerAttackSpeedBonus: 0,
+        detonateMult: 0,
+        rank,
+      });
+    }
+
+    if (this.vfx) this.chargeVfx(fromCol, fromRow, rank);
+    else this.abilityRingTimer = 0.25;
+  }
+
+  private performShieldWall(rank: number, stats: Record<string, number>) {
+    SFX.block();
+    this.guardTimer = stats.duration + (this.hasNode('W', 'n1') ? 0.5 : 0);
+    this.guardAge = 0;
+    this.guardVfx = !!this.vfx;
+    this.guardReduction = stats.reduction;
+    this.guardRank = rank;
+    const burstRadius = stats.burstRadius ? stats.burstRadius + (this.hasNode('W', 'a') ? 1 : 0) : 0;
+    this.guardCfg = {
+      reflect: stats.reflect ?? 0,
+      knockAttacker: this.hasNode('W', 'n2'),
+      shockRadius: stats.shockRadius ?? 0,
+      burstRadius,
+      burstStun: this.hasNode('W', 'a') ? 1 : 0,
+      burstDmg: stats.burstDmg ?? 0,
+      burstStored: stats.burstStored ?? 0,
+      secondWind: this.hasNode('W', 'b'),
+      domeScale: stats.domeScale ?? 1,
+      stored: 0,
+      healed: 0,
+    };
+  }
+
+  /** Called the frame Shield Wall runs out: shockwave knockback (rank 2) or a burst of the stored damage (rank 3). */
+  private endGuard(enemies: Enemy[], onDamageDealt?: DamageHook) {
+    const cfg = this.guardCfg;
+    this.guardCfg = null;
+    if (!cfg) return;
+    const vfx = this.vfx;
+    if (cfg.burstRadius > 0) {
+      for (const enemy of enemies) {
+        if (!enemy.isAlive) continue;
+        if (Math.hypot(enemy.col - this.col, enemy.row - this.row) > cfg.burstRadius) continue;
+        const { amount, isCrit } = this.rollDamage();
+        const hit = Math.max(1, Math.round(amount * cfg.burstDmg + cfg.stored * cfg.burstStored));
+        enemy.takeDamage(hit, this.col, this.row);
+        this.applyLifesteal(hit);
+        SFX.hit(isCrit);
+        onDamageDealt?.(enemy.col, enemy.row, hit, isCrit);
+        if (cfg.burstStun > 0) enemy.applyStun(cfg.burstStun);
+      }
+      vfx?.glyph(this.col, this.row, cfg.burstRadius, 0.9);
+      vfx?.ring(this.col, this.row, cfg.burstRadius, 0.35, [255, 250, 225]);
+      vfx?.shake(5, 0.2);
+    } else if (cfg.shockRadius > 0 && this.mapRef) {
+      for (const enemy of enemies) {
+        if (!enemy.isAlive) continue;
+        if (Math.hypot(enemy.col - this.col, enemy.row - this.row) > cfg.shockRadius) continue;
+        enemy.pushFrom(this.col, this.row, 1.5, this.mapRef);
+      }
+      vfx?.ring(this.col, this.row, cfg.shockRadius, 0.3, [150, 190, 255]);
+      vfx?.shake(3, 0.12);
+    }
+  }
+
+  /** Cleave: optional pull-in, then 1 or 2 full-circle sweeps; rank 3 makes hits bleed. */
+  private performCleave(
+    slot: AbilitySlot,
+    rank: number,
+    stats: Record<string, number>,
+    enemies: Enemy[],
+    map: TileMap,
+    onDamageDealt?: DamageHook,
+  ) {
+    const radius = stats.radius;
+    SFX.swingHeavy();
+    const pullRange = stats.pullRange ? stats.pullRange + (this.hasNode('E', 'n2') ? 1 : 0) : 0;
+    if (pullRange > 0) {
+      let pulled = false;
+      for (const enemy of enemies) {
+        if (!enemy.isAlive) continue;
+        if (Math.hypot(enemy.col - this.col, enemy.row - this.row) > pullRange) continue;
+        enemy.pullToward(this.col, this.row, stats.pullTo, map);
+        if (this.hasNode('E', 'n2')) enemy.applySlow(0.6, 2);
+        pulled = true;
+      }
+      if (pulled || this.vfx) this.vfx?.inwardStreaks(this.col, this.row, pullRange, SPIN_DY, rank >= 3 ? 8 : 6);
+    }
+    this.startSpin(radius);
+    this.cleaveSweep(slot, stats, enemies, onDamageDealt, stats.sweeps <= 1);
+    if (stats.sweeps >= 2) {
+      this.later(SPIN_TIME * 0.9, () => {
+        this.startSpin(radius);
+        this.cleaveSweep(slot, stats, enemies, onDamageDealt, true);
+      });
+    }
+  }
+
+  private cleaveSweep(slot: AbilitySlot, stats: Record<string, number>, enemies: Enemy[], onDamageDealt: DamageHook | undefined, isLastSweep: boolean) {
+    const honed = this.hasNode('E', 'n1') ? 1.2 : 1;
+    const executioner = this.hasNode('E', 'a');
+    const bloodletter = this.hasNode('E', 'b');
+    for (const enemy of enemies) {
+      if (!enemy.isAlive) continue;
+      if (Math.hypot(enemy.col - this.col, enemy.row - this.row) > stats.radius) continue;
+      const exec = executioner && enemy.health < enemy.maxHealth * 0.3 ? 2 : 1;
+      const { amount, isCrit } = this.rollDamage();
+      const hit = Math.max(1, Math.round(amount * stats.dmg * honed * exec));
+      enemy.takeDamage(hit, this.col, this.row);
+      this.applyLifesteal(hit);
+      SFX.hit(isCrit);
+      onDamageDealt?.(enemy.col, enemy.row, hit, isCrit);
+      this.cleaveHitVfx(enemy, isCrit);
+      if (!enemy.isAlive) {
+        if (executioner) this.refundCooldown(slot, 0.5);
+      } else if (stats.bleedTime && (isLastSweep || bloodletter)) {
+        enemy.applyBleed(hit * (stats.bleedPct ?? 0), stats.bleedTime, bloodletter ? 0.25 : 0);
+      }
+    }
+  }
+
+  /** Consecration: holy blast + instant heal, then (rank 2+) a lingering Hallowed Ground zone. */
+  private performConsecration(rank: number, stats: Record<string, number>, enemies: Enemy[], onDamageDealt?: DamageHook) {
+    const radius = stats.radius * (this.hasNode('R', 'n1') ? 1.2 : 1);
+    SFX.holyBell();
+    this.consecrationVfx(radius, stats);
+    for (const enemy of enemies) {
+      if (!enemy.isAlive) continue;
+      const dist = Math.hypot(enemy.col - this.col, enemy.row - this.row);
+      if (dist > radius) continue;
+      const { amount, isCrit } = this.rollDamage();
+      const hit = Math.round(amount * stats.dmg);
+      enemy.takeDamage(hit, this.col, this.row);
+      this.applyLifesteal(hit);
+      SFX.hit(isCrit);
+      onDamageDealt?.(enemy.col, enemy.row, hit, isCrit);
+      this.meleeHitVfx(enemy, isCrit, 0.08 + (dist / radius) * 0.2, 0.03, 0.06);
+    }
+    const heal = this.maxHealth * stats.heal;
+    const healed = Math.min(heal, this.maxHealth - this.health);
+    this.heal(heal);
+    this.vfx?.healGlow(this);
+    if (healed >= 1) this.vfx?.floatText(this.col, this.row - 0.9, `+${Math.round(healed)}`, '#8be9a8');
+
+    if (stats.zoneTime) {
+      const time = stats.zoneTime + (this.hasNode('R', 'n2') ? 3 : 0);
+      this.addZone({
+        kind: 'hallowed',
+        col: this.col,
+        row: this.row,
+        col2: this.col,
+        row2: this.row,
+        radius,
+        life: time,
+        maxLife: time,
+        tickEvery: 0.5,
+        tickTimer: 0.5,
+        dmgMult: stats.zoneDmg,
+        healPct: stats.zoneHeal * (this.hasNode('R', 'b') ? 2 : 1),
+        slowMult: 1 - (stats.zoneSlow ?? 0),
+        playerMoveBonus: 0,
+        playerAttackSpeedBonus: this.hasNode('R', 'n2') ? 0.25 : 0,
+        detonateMult: this.hasNode('R', 'a') ? 1.5 : 0,
+        rank,
+      });
+      this.vfx?.motes(this.col, this.row, radius, time, 0.5);
+    }
+  }
+
+  private addZone(zone: GroundZone) {
+    this.zones.push(zone);
+    if (this.zones.length > MAX_ZONES) this.zones.shift();
+  }
+
+  /** Ticks every ground zone: damage/slow to enemies inside, heal/speed to the player inside, detonation when one fades. */
+  private updateZones(dt: number, enemies: Enemy[]) {
+    this.zoneMoveBonus = 0;
+    this.zoneAtkBonus = 0;
+    if (this.zones.length === 0) return;
+    for (const z of this.zones) {
+      z.life -= dt;
+      if (z.life <= 0) continue;
+      const playerInside = zoneContains(z, this.col, this.row);
+      if (playerInside) {
+        this.zoneMoveBonus = Math.max(this.zoneMoveBonus, z.playerMoveBonus);
+        this.zoneAtkBonus = Math.max(this.zoneAtkBonus, z.playerAttackSpeedBonus);
+      }
+      if (z.slowMult < 1) {
+        for (const e of enemies) {
+          if (e.isAlive && zoneContains(z, e.col, e.row)) e.applySlow(z.slowMult, 0.3);
+        }
+      }
+      if (z.tickEvery <= 0) continue;
+      z.tickTimer -= dt;
+      while (z.tickTimer <= 0) {
+        z.tickTimer += z.tickEvery;
+        if (z.dmgMult > 0) {
+          for (const e of enemies) {
+            if (!e.isAlive || !zoneContains(z, e.col, e.row)) continue;
+            const amount = Math.max(1, Math.round(this.rollDamage().amount * z.dmgMult));
+            e.takeDamage(amount, undefined, undefined, true);
+            this.applyLifesteal(amount);
+            this.softHit?.(e.col, e.row, amount, '#ffd27a');
+          }
+        }
+        if (playerInside && z.healPct > 0) this.heal(this.maxHealth * z.healPct);
+      }
+    }
+    for (const z of this.zones) {
+      if (z.life <= 0 && z.detonateMult > 0) this.detonateZone(z, enemies);
+    }
+    this.zones = this.zones.filter((z) => z.life > 0);
+  }
+
+  private detonateZone(z: GroundZone, enemies: Enemy[]) {
+    for (const e of enemies) {
+      if (!e.isAlive || !zoneContains(z, e.col, e.row)) continue;
+      const { amount, isCrit } = this.rollDamage();
+      const hit = Math.max(1, Math.round(amount * z.detonateMult));
+      e.takeDamage(hit, z.col, z.row);
+      this.applyLifesteal(hit);
+      this.softHit?.(e.col, e.row, hit, isCrit ? '#ff8a3d' : '#ffe9a0');
+      this.vfx?.impact(e.col, e.row, ENEMY_BODY_DY, Math.atan2(e.row - z.row, e.col - z.col), isCrit);
+    }
+    this.vfx?.ring(z.col, z.row, z.radius, 0.4, [255, 240, 190]);
+    this.vfx?.shake(4, 0.18);
+    SFX.holyBell();
+  }
+
+  /** Draws ground zones on the floor; the scene calls this under the entities. */
+  renderZones(ctx: CanvasRenderingContext2D, camera: Camera) {
+    if (this.zones.length === 0) return;
+    const time = performance.now() / 1000;
+    for (const z of this.zones) renderZone(ctx, camera, z, time);
   }
 
   private performDash(map: TileMap, distance: number) {
@@ -907,8 +1335,21 @@ export class Player extends Entity {
   takeDamage(amount: number, fromCol?: number, fromRow?: number) {
     if (this.invulnerableTimer > 0) return;
     const blockMult = this.isBlocking ? 1 - this.guardReduction : 1;
-    const reduced = amount * (1 - this.damageReduction) * blockMult;
+    const afterArmor = amount * (1 - this.damageReduction);
+    const reduced = afterArmor * blockMult;
     this.health = Math.max(0, this.health - reduced);
+    const cfg = this.isBlocking ? this.guardCfg : null;
+    if (cfg) {
+      cfg.stored += afterArmor - reduced;
+      if (cfg.secondWind) {
+        const room = this.maxHealth * 0.2 - cfg.healed;
+        const h = Math.min(this.maxHealth * 0.02, room);
+        if (h > 0) {
+          this.heal(h);
+          cfg.healed += h;
+        }
+      }
+    }
     const domeUp = this.guardVfx && this.isBlocking && !!this.vfx;
     if (!domeUp) this.hurtFlashTimer = 0.15;
     if (fromCol !== undefined && fromRow !== undefined) {
@@ -926,7 +1367,7 @@ export class Player extends Entity {
   /** A blow landed on the Shield Wall dome at `angle` (screen angle from the player toward the attacker). */
   private domeHit(angle: number) {
     this.domeRipples.push({ angle, age: 0 });
-    const reach = DOME_RADIUS / TILE_SIZE;
+    const reach = (DOME_RADIUS * (this.guardCfg?.domeScale ?? 1)) / TILE_SIZE;
     this.vfx?.impact(
       this.col + Math.cos(angle) * reach,
       this.row + Math.sin(angle) * reach,
@@ -1249,12 +1690,23 @@ export class Player extends Entity {
 
     const shieldUp = this.isBlocking && this.guardVfx && !!this.vfx;
     if (shieldUp) {
-      drawShieldDome(ctx, x, bodyY, DOME_RADIUS, {
+      drawShieldDome(ctx, x, bodyY, DOME_RADIUS * (this.guardCfg?.domeScale ?? 1), {
         time: this.animTimer,
         alpha: this.guardTimer / DOME_FADE_TIME,
         scale: 0.6 + 0.4 * easeOutCubic(this.guardAge / 0.12),
         ripples: this.domeRipples,
+        rank: this.guardRank,
       });
+      if (this.guardCfg && this.guardCfg.burstRadius > 0) {
+        ctx.save();
+        ctx.font = 'bold 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#000';
+        ctx.fillText(`Stored ${Math.round(this.guardCfg.stored)}`, x + 1, feetY + 19);
+        ctx.fillStyle = '#ffe9a0';
+        ctx.fillText(`Stored ${Math.round(this.guardCfg.stored)}`, x, feetY + 18);
+        ctx.restore();
+      }
     } else if (this.isBlocking) {
       ctx.strokeStyle = 'rgba(100, 180, 255, 0.8)';
       ctx.lineWidth = 3;

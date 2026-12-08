@@ -39,6 +39,7 @@ import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
 import { VfxSystem } from '../core/Vfx';
 import { SFX } from '../core/Audio';
+import { Music } from '../core/Music';
 import { Minimap } from '../core/Minimap';
 import {
   rollAffixes,
@@ -293,6 +294,7 @@ export class GameplayScene implements Scene {
 
   enter() {
     document.body.classList.add('scene-gameplay');
+    Music.playGameplay(this.depth, !!this.boss?.isAlive);
   }
 
   exit() {
@@ -384,6 +386,12 @@ export class GameplayScene implements Scene {
       this.camera.shake(6, 0.15);
     };
 
+    this.player.softHit = (col, row, amount, color) => spawnDamageNumber(col, row, amount, color);
+    const onBleedTick = (enemy: Enemy, amount: number, healFraction: number) => {
+      spawnDamageNumber(enemy.col, enemy.row, amount, '#e0505a');
+      if (healFraction > 0) this.player.heal(amount * healFraction);
+    };
+
     const pointer = this.game.input.pointer;
     this.player.aimPoint =
       pointer && this.game.input.pointerIsMouse ? this.camera.screenToWorld(pointer.x, pointer.y) : null;
@@ -434,6 +442,7 @@ export class GameplayScene implements Scene {
 
     if (this.boss) {
       const boss = this.boss;
+      boss.tickStatuses(dt, onBleedTick);
       boss.update(
         dt,
         this.player,
@@ -450,6 +459,7 @@ export class GameplayScene implements Scene {
 
       if (!boss.isAlive && !this.bossDefeatedHandled) {
         this.bossDefeatedHandled = true;
+        Music.playGameplay(this.depth, false);
         this.stairs.locked = false;
         this.particles.burst(this.stairs.col, this.stairs.row, 24, '#ffe082', { speed: 3, life: 0.6, size: 5, gravity: -1.5 });
         this.particles.burst(boss.col, boss.row, 40, '#ff6b35', { speed: 4.5, life: 0.8, size: 7, gravity: -1 });
@@ -478,6 +488,7 @@ export class GameplayScene implements Scene {
       // Enemy.update() internally no-ops combat/movement once dead (it only ticks its
       // death-fade timer), so it's always safe - and necessary - to call it unconditionally,
       // including the frame the player's attack (resolved earlier this same frame) just killed it.
+      enemy.tickStatuses(dt, onBleedTick);
       enemy.update(dt, this.player, this.map, onEnemyHitPlayer);
 
       if (!enemy.isAlive) {
@@ -724,6 +735,7 @@ export class GameplayScene implements Scene {
     });
     renderWallShadows(ctx, this.camera, this.map);
     this.renderTorchLights(ctx);
+    this.player.renderZones(ctx, this.camera);
     this.vfx.render(ctx, 'under', view);
 
     const drawables: Drawable[] = [

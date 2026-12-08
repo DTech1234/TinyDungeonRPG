@@ -49,3 +49,20 @@ export function drawHealthBar(
   ctx.fillStyle = clamped > 0.3 ? '#4caf50' : '#e53935';
   ctx.fillRect(x - width / 2, y, width * clamped, height);
 }
+
+/** Splits text into lines no wider than maxWidth (using the context's current font). */
+export function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}

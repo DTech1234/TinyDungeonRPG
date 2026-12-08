@@ -315,7 +315,7 @@ export class VfxSystem {
   }
 
   /** Shield-bash flash where a charge lands: a bright pop with the shield icon slamming in. */
-  shieldBash(col: number, row: number, dirX: number, dirY: number) {
+  shieldBash(col: number, row: number, dirX: number, dirY: number, scale = 1) {
     const shield = skillIcon('paladin', 'W');
     const cx = col + dirX * 0.65;
     const cy = row + dirY * 0.65;
@@ -323,7 +323,7 @@ export class VfxSystem {
       const { x, y } = cam.worldToScreen(cx, cy);
       const by = y + HERO_BODY_DY * 0.7;
       ctx.globalCompositeOperation = 'lighter';
-      const r = 26 + 40 * easeOutCubic(t);
+      const r = (26 + 40 * easeOutCubic(t)) * scale;
       const grad = ctx.createRadialGradient(x, by, 0, x, by, r);
       grad.addColorStop(0, `rgba(255,248,215,${0.85 * (1 - t)})`);
       grad.addColorStop(1, 'rgba(255,200,90,0)');
@@ -333,7 +333,7 @@ export class VfxSystem {
       ctx.fill();
       ctx.globalCompositeOperation = 'source-over';
       if (shield.complete && shield.naturalWidth > 0) {
-        const size = 16 * lerp(4.4, 3.2, easeOutCubic(t * 2));
+        const size = 16 * lerp(4.4, 3.2, easeOutCubic(t * 2)) * scale;
         ctx.globalAlpha = Math.min(1, 2 * (1 - t));
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(shield, x - size / 2, by - size / 2, size, size);
@@ -407,11 +407,11 @@ export class VfxSystem {
   }
 
   /** Vertical column of light that bursts up from the ground and narrows away. */
-  pillar(col: number, row: number) {
+  pillar(col: number, row: number, scale = 1) {
     this.spawn('over', 0.6, (ctx, cam, t) => {
       const { x, y } = cam.worldToScreen(col, row);
       const baseY = y + 8;
-      const height = 330 * easeOutCubic(t * 3);
+      const height = 330 * scale * easeOutCubic(t * 3);
       const a = (1 - t) * (1 - t);
       const grad = ctx.createLinearGradient(0, baseY, 0, baseY - height);
       grad.addColorStop(0, `rgba(255,240,190,${0.85 * a})`);
@@ -419,7 +419,7 @@ export class VfxSystem {
       ctx.globalCompositeOperation = 'lighter';
       ctx.fillStyle = grad;
       for (const [w, k] of [[1, 0.45], [0.62, 0.6], [0.3, 0.9]] as const) {
-        const bw = 56 * w * (1 - t * 0.7);
+        const bw = 56 * scale * w * (1 - t * 0.7);
         ctx.globalAlpha = k;
         ctx.beginPath();
         ctx.moveTo(x - bw / 2, baseY);
@@ -433,14 +433,14 @@ export class VfxSystem {
   }
 
   /** Light motes drifting up over a disc for `duration` seconds (rendered by the shared particle system). */
-  motes(col: number, row: number, radiusTiles: number, duration = 1.0) {
+  motes(col: number, row: number, radiusTiles: number, duration = 1.0, density = 1) {
     let carry = 0;
     this.spawn(
       'over',
       duration,
       () => {},
       (dt) => {
-        carry += dt * 46;
+        carry += dt * 46 * density;
         while (carry >= 1) {
           carry -= 1;
           const a = rand(0, TAU);
@@ -454,6 +454,54 @@ export class VfxSystem {
         }
       },
     );
+  }
+
+  /** A thin expanding ring on the floor (stun radius, shockwave, burst), `life` seconds. */
+  ring(col: number, row: number, radiusTiles: number, life = 0.3, rgb: [number, number, number] = [255, 226, 140]) {
+    const R = radiusTiles * TILE_SIZE;
+    this.spawn('under', life, (ctx, cam, t) => {
+      const { x, y } = cam.worldToScreen(col, row);
+      const r = R * easeOutCubic(t);
+      const a = 1 - t;
+      ctx.globalCompositeOperation = 'lighter';
+      const fill = ctx.createRadialGradient(x, y, r * 0.6, x, y, r);
+      fill.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+      fill.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${0.3 * a})`);
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${0.9 * a})`;
+      ctx.lineWidth = 3 * a + 1;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.stroke();
+    });
+  }
+
+  /** Short streaks racing in toward a centre - the visual for Cleave pulling enemies in. */
+  inwardStreaks(col: number, row: number, radiusTiles: number, dy: number, count = 8) {
+    const lines = Array.from({ length: count }, (_, i) => ({
+      a: (i * TAU) / count + rand(-0.3, 0.3),
+      len: rand(0.35, 0.6) * radiusTiles * TILE_SIZE,
+    }));
+    const R = radiusTiles * TILE_SIZE;
+    this.spawn('over', 0.22, (ctx, cam, t) => {
+      const { x, y } = cam.worldToScreen(col, row);
+      const cy = y + dy;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 2;
+      for (const l of lines) {
+        const head = R * (1 - easeOutCubic(t)) + 6;
+        const tail = Math.min(R, head + l.len * (1 - t));
+        ctx.strokeStyle = `rgba(235,240,255,${0.8 * (1 - t)})`;
+        ctx.beginPath();
+        ctx.moveTo(x + Math.cos(l.a) * head, cy + Math.sin(l.a) * head);
+        ctx.lineTo(x + Math.cos(l.a) * tail, cy + Math.sin(l.a) * tail);
+        ctx.stroke();
+      }
+    });
   }
 
   /** Soft full-screen colour wash that swells and fades - kept low so it reads as warmth, not a flash. */
@@ -535,7 +583,7 @@ export function drawShieldDome(
   cx: number,
   cy: number,
   r: number,
-  o: { time: number; alpha: number; scale: number; ripples: DomeRipple[] },
+  o: { time: number; alpha: number; scale: number; ripples: DomeRipple[]; rank?: number },
 ) {
   const R = r * o.scale;
   ctx.save();
@@ -549,6 +597,39 @@ export function drawShieldDome(
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, TAU);
   ctx.fill();
+
+  const rank = o.rank ?? 2;
+  if (rank !== 2) {
+    // Rank tint: blue at rank 1, white-gold at rank 3 (rank 2 is the plain blue-gold dome).
+    const [tr, tg, tb] = rank <= 1 ? [110, 170, 255] : [255, 250, 225];
+    const wash = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
+    wash.addColorStop(0, `rgba(${tr},${tg},${tb},0.02)`);
+    wash.addColorStop(1, `rgba(${tr},${tg},${tb},0.28)`);
+    ctx.fillStyle = wash;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, TAU);
+    ctx.fill();
+  } else {
+    const wash = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R);
+    wash.addColorStop(0, 'rgba(130,180,255,0.02)');
+    wash.addColorStop(1, 'rgba(130,180,255,0.16)');
+    ctx.fillStyle = wash;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, TAU);
+    ctx.fill();
+  }
+  if (rank >= 2) {
+    // Rotating rune ring along the dome base.
+    ctx.strokeStyle = 'rgba(255,236,170,0.75)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = -o.time * 0.9 + (i * TAU) / 12;
+      ctx.moveTo(cx + Math.cos(a) * R * 0.86, cy + R * 0.5 + Math.sin(a) * R * 0.2);
+      ctx.lineTo(cx + Math.cos(a + 0.12) * R * 0.86, cy + R * 0.5 + Math.sin(a + 0.12) * R * 0.2);
+    }
+    ctx.stroke();
+  }
 
   const rot = o.time * 0.15;
   ctx.strokeStyle = 'rgba(255,232,160,0.28)';
