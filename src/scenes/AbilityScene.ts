@@ -67,6 +67,9 @@ export class AbilityScene implements Scene {
       this.selected = i;
       this.upgrade(i);
     }
+    // A click is also queued as a generic "confirm" (see InputManager.wasConfirmPressed) -
+    // drop it, or every click would spend a second point on the same card.
+    input.consumeClick();
     if (input.wasJustPressed('ArrowLeft')) {
       this.selected = (this.selected - 1 + SLOTS.length) % SLOTS.length;
     }

@@ -21,6 +21,8 @@ if (!canvasEl) throw new Error('Could not find #game-canvas in the page.');
 const canvas: HTMLCanvasElement = canvasEl;
 
 const game = new Game(canvas);
+// Dev-only handle for automated testing (stripped from production builds).
+if (import.meta.env.DEV) (window as unknown as { __game: Game }).__game = game;
 game.ctx.imageSmoothingEnabled = false;
 
 function resize() {
