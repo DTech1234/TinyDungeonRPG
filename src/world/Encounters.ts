@@ -41,21 +41,33 @@ const KIND_BASES: KindBase[] = [
 // Compounding (not linear) scaling bases, per the wayfinding/balance milestone: the old
 // `1 + k*(depth-1)` curve let player power (which compounds from level + uncapped talents +
 // loot) pull away from enemy toughness by late depths, causing one-shots by depth ~10.
-const HEALTH_SCALE_BASE = 1.24;
-const DAMAGE_SCALE_BASE = 1.17;
+const HEALTH_SCALE_BASE = 1.14;
+const DAMAGE_SCALE_BASE = 1.125;
+// Past this floor monsters grow at about the item-power rate (Loot.ts ITEM_POWER_GROWTH): players
+// who never upgrade/craft have fallen behind by then (~20 / ~30), but a strategic player's
+// crafted gear keeps pace, so floors 30-50 stay hard but winnable. Tuned with the balance bot.
+const LATE_SCALE_DEPTH = 30;
+const LATE_HEALTH_SCALE_BASE = 1.08;
+const LATE_DAMAGE_SCALE_BASE = 1.075;
+
+function compound(depth: number, early: number, late: number): number {
+  const earlyFloors = Math.min(depth, LATE_SCALE_DEPTH) - 1;
+  const lateFloors = Math.max(0, depth - LATE_SCALE_DEPTH);
+  return Math.pow(early, earlyFloors) * Math.pow(late, lateFloors);
+}
 const XP_SCALE_PER_DEPTH = 0.3;
 
 /** Exported as a function (not a raw rate) so Trap.ts can reuse the exact same curve for
  * floor-spike trap damage (Part 4 of the level-dressing spec) instead of inventing a new one -
  * a raw per-depth rate can't be shared once the shape itself is exponential, not linear. */
 export function damageMult(depth: number): number {
-  return Math.pow(DAMAGE_SCALE_BASE, depth - 1);
+  return compound(depth, DAMAGE_SCALE_BASE, LATE_DAMAGE_SCALE_BASE);
 }
 
 /** Exported alongside damageMult (see that function's note above) so the boss fight milestone
  * can ride the exact same compounding curve for its own base stats instead of a third formula. */
 export function healthMult(depth: number): number {
-  return Math.pow(HEALTH_SCALE_BASE, depth - 1);
+  return compound(depth, HEALTH_SCALE_BASE, LATE_HEALTH_SCALE_BASE);
 }
 
 /** Deeper floors are busier, not just harder - more concurrent spawn points. Deliberately
@@ -81,11 +93,13 @@ export function isBossFloor(depth: number): boolean {
   return depth % BOSS_FLOOR_INTERVAL === 0;
 }
 
-const BOSS_BASE_HEALTH = 220;
+// Was 220: the boss died in one burst (balance-bot finding); now ~20 s fights.
+const BOSS_BASE_HEALTH = 3600;
 const BOSS_BASE_XP = 140;
-export const BOSS_SLAM_BASE_DAMAGE = 14;
-export const BOSS_CHARGE_BASE_DAMAGE = 10;
-export const BOSS_VOLLEY_BASE_DAMAGE = 8;
+// Boss hits ~2.5x a normal monster's: telegraphed, so dodging matters (balance-bot pass 2026-12-08).
+export const BOSS_SLAM_BASE_DAMAGE = 35;
+export const BOSS_CHARGE_BASE_DAMAGE = 25;
+export const BOSS_VOLLEY_BASE_DAMAGE = 20;
 
 export function bossHealth(depth: number): number {
   return Math.round(BOSS_BASE_HEALTH * healthMult(depth));

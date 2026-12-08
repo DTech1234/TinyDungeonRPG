@@ -15,6 +15,8 @@ import {
   topQuality,
   topTierFloor,
   depthMultiplier,
+  statMult,
+  RARITY_BASE_MULT,
   rollMythicEffect,
   rollOtherMythicEffect,
   affixLabel,
@@ -40,6 +42,11 @@ import {
 } from '../core/Vfx';
 
 // Hero sprites are natively 16x28 (DungeonTilesetII) - scaled up, not stretched square.
+/** Armor needed for ~50% reduction at depth 1 (scaled by item power per floor). */
+const ARMOR_CONSTANT = 60;
+/** XP needed per level grows by this factor each level. */
+const XP_CURVE_GROWTH = 1.28;
+const MAX_DAMAGE_REDUCTION = 0.85;
 const SPRITE_SCALE = 2.6;
 const SPRITE_WIDTH = 16 * SPRITE_SCALE;
 const SPRITE_HEIGHT = 28 * SPRITE_SCALE;
@@ -106,7 +113,7 @@ export interface MaterialCost {
 type CraftItem = InventoryItem | ArmorItem;
 
 const RARITY_ORDER: Rarity[] = ['common', 'magic', 'rare', 'legendary', 'mythic'];
-const RARITY_MULT: Record<Rarity, number> = { common: 1, magic: 1, rare: 1, legendary: 1.3, mythic: 1.5 };
+const RARITY_MULT = RARITY_BASE_MULT;
 const RARITY_PREFIX: Record<Rarity, string> = { common: '', magic: '', rare: '', legendary: 'Ancient ', mythic: 'Mythic ' };
 const DEEPEN_RARITY_FACTOR: Record<Rarity, number> = { common: 1, magic: 1, rare: 1.5, legendary: 2, mythic: 3 };
 
@@ -174,6 +181,9 @@ export class Player extends Entity {
     const order: Rarity[] = ['common', 'magic', 'rare'];
     return order.indexOf(rarity) !== -1 && order.indexOf(rarity) <= order.indexOf(this.lootFilter);
   }
+
+  /** Current floor (set by GameplayScene); armor effectiveness is measured against it. */
+  depth = 1;
 
   talentPoints = 0;
   talentRanks: Record<TalentBranch, number> = { offense: 0, defense: 0, utility: 0 };
@@ -368,8 +378,11 @@ export class Player extends Entity {
     if (this.talentRanks.defense >= 2) bonus += 0.1;
     if (this.talentRanks.defense >= 4) bonus += 0.15;
     const armor = this.totalArmor;
-    const armorReduction = armor / (armor + 100); // diminishing returns, never trivializes damage
-    return Math.min(0.75, bonus + armorReduction);
+    // Diminishing returns; the constant grows with the floor, so armor only protects as well
+    // as it did if it keeps pace with the depth (found or Deepened) - old armor fades out.
+    const armorReduction = armor / (armor + ARMOR_CONSTANT * depthMultiplier(this.depth));
+    // Only heavily invested (crafted) armor gets past ~75%; the cap leaves room for that payoff.
+    return Math.min(MAX_DAMAGE_REDUCTION, bonus + armorReduction);
   }
 
   get moveSpeedBonus(): number {
@@ -618,7 +631,9 @@ export class Player extends Entity {
     this.knockbackX *= kbDecay;
     this.knockbackY *= kbDecay;
 
-    const effectiveAttackCooldown = ATTACK_COOLDOWN * (1 - this.attackSpeedBonus);
+    // +100% attack speed = twice as fast. (Was "cooldown * (1 - bonus)", which hit zero at +100% and
+    // attacked every frame - the cause of bosses melting in seconds and late-game slowdowns.)
+    const effectiveAttackCooldown = ATTACK_COOLDOWN / (1 + Math.max(0, this.attackSpeedBonus));
     const manualAttackPressed = input.consumeAttackPressed();
     const inRangeOfClickTarget =
       !!this.attackTarget &&
@@ -1342,13 +1357,13 @@ export class Player extends Entity {
     while (this.xp >= this.xpToNext) {
       this.xp -= this.xpToNext;
       this.level++;
-      this.baseMaxHealth += 8;
+      this.baseMaxHealth += 12;
       this.health = this.maxHealth;
-      this.baseDamage += 2;
+      this.baseDamage += 3;
       this.talentPoints++;
       // Ability points stop once every rank and perk is (or can be) bought - no dead points.
       if (this.abilityPoints < this.abilitySinkRemaining()) this.abilityPoints++;
-      this.xpToNext = Math.round(this.xpToNext * 1.35);
+      this.xpToNext = Math.round(this.xpToNext * XP_CURVE_GROWTH);
       SFX.levelUp();
       onLevelUp?.();
     }
@@ -1478,7 +1493,7 @@ export class Player extends Entity {
     const armor = this.armorItems.find((a) => a.id === itemId);
     const rarity = weapon?.rarity ?? armor?.rarity;
     if (!rarity) return;
-    const { scrap, essence, core } = salvageYield(rarity);
+    const { scrap, essence, core } = salvageYield(rarity, weapon?.depth ?? armor?.depth ?? 1);
     this.materials.scrap += scrap;
     this.materials.essence += essence;
     this.materials.core += core;
@@ -1612,8 +1627,13 @@ export class Player extends Entity {
       }
       case 'deepen': {
         item.undo = undefined;
-        const ratio = depthMultiplier(currentDepth) / itemMult;
-        item.affixes = item.affixes.map((a) => ({ stat: a.stat, value: Math.max(1, Math.round(a.value * ratio)) }));
+        const newMult = depthMultiplier(currentDepth);
+        const ratio = newMult / itemMult;
+        // Per stat: flat stats follow item power, percentage stats their own gentle curve.
+        item.affixes = item.affixes.map((a) => ({
+          stat: a.stat,
+          value: Math.max(1, Math.round((a.value * statMult(a.stat, newMult)) / statMult(a.stat, itemMult))),
+        }));
         const base = this.baseOf(item);
         if (base > 0) this.setBase(item, Math.max(1, Math.round(base * ratio)));
         item.depth = currentDepth;

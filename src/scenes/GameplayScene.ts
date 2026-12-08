@@ -46,6 +46,7 @@ import {
   salvageYield,
   rollRarity,
   depthMultiplier,
+  RARITY_BASE_MULT,
   rollMythicEffect,
   ELITE_ESSENCE_CHANCE,
   ELITE_CORE_CHANCE,
@@ -69,6 +70,7 @@ import type { ClassId } from '../entities/Classes';
 import type { AbilitySlot } from '../core/InputManager';
 import { PauseScene } from './PauseScene';
 import { GameOverScene } from './GameOverScene';
+import { VictoryScene } from './VictoryScene';
 import { InventoryScene } from './InventoryScene';
 import { SkillsScene } from './SkillsScene';
 
@@ -93,6 +95,8 @@ const PACK_BANDS: [number, number, number][] = [
   [Infinity, 3, 5],
 ];
 const MAX_PACK_SIZE = 6;
+/** The first dungeon ends with the boss on this floor. */
+const FINAL_DEPTH = 50;
 const PACK_SPREAD = 2; // pack members land within this many tiles of the spawn point
 const PACK_MIXED_KIND_CHANCE = 0.15;
 const LIVING_ENEMIES_BASE = 40;
@@ -250,6 +254,8 @@ export class GameplayScene implements Scene {
   // hand-placed enemy, entirely separate from the respawning SpawnPoint pool above. ---
   private boss: Enemy | null = null;
   private bossDefeatedHandled = false;
+  /** Counts down after the final (floor-50) boss dies, then shows the end screen. */
+  private victoryTimer = 0;
   private sealedHintCooldown = 0;
 
   // --- Dark Descent state (only used when modifier.id === 'dark') ---
@@ -293,6 +299,7 @@ export class GameplayScene implements Scene {
       this.player = new Player(start.col, start.row, classId, appearance);
     }
     this.player.vfx = this.vfx;
+    this.player.depth = depth;
 
     // On a boss floor, this last room is the forced arena (DungeonGenerator pushes it in last) -
     // the stairs sit "immediately past" the boss, offset from its spawn point so they don't
@@ -586,7 +593,9 @@ export class GameplayScene implements Scene {
       if (!boss.isAlive && !this.bossDefeatedHandled) {
         this.bossDefeatedHandled = true;
         Music.playGameplay(this.depth, false);
-        this.stairs.locked = false;
+        // Floor 50 ends the first dungeon: no stairs, the end screen follows the celebration.
+        if (this.depth >= FINAL_DEPTH) this.victoryTimer = 4;
+        else this.stairs.locked = false;
         this.particles.burst(this.stairs.col, this.stairs.row, 24, '#ffe082', { speed: 3, life: 0.6, size: 5, gravity: -1.5 });
         this.particles.burst(boss.col, boss.row, 40, '#ff6b35', { speed: 4.5, life: 0.8, size: 7, gravity: -1 });
         this.camera.shake(10, 0.35);
@@ -604,6 +613,14 @@ export class GameplayScene implements Scene {
         this.maybeDropLoot(boss.col, boss.row, true, true);
         grantMaterial(boss.col, boss.row, 'essence', BOSS_ESSENCE_REWARD, -0.6);
         grantMaterial(boss.col, boss.row, 'core', bossCoreReward(this.depth), -1.2);
+      }
+    }
+
+    if (this.victoryTimer > 0) {
+      this.victoryTimer -= dt;
+      if (this.victoryTimer <= 0) {
+        this.game.scenes.change(new VictoryScene(this.game, this.player.level, this.player.classDef.name));
+        return;
       }
     }
 
@@ -1026,7 +1043,7 @@ export class GameplayScene implements Scene {
   /** A filtered drop is salvaged straight into materials the moment the player walks over it. */
   private autoSalvagePickup(pickup: Pickup) {
     if (!pickup.loot) return;
-    const { scrap, essence, core } = salvageYield(pickup.loot.rarity);
+    const { scrap, essence, core } = salvageYield(pickup.loot.rarity, this.depth);
     this.player.materials.scrap += scrap;
     this.player.materials.essence += essence;
     this.player.materials.core += core;
@@ -1037,7 +1054,7 @@ export class GameplayScene implements Scene {
   private collectPickup(pickup: Pickup) {
     const depthMult = depthMultiplier(this.depth);
     const rarity = pickup.loot?.rarity ?? 'common';
-    const rarityMult = rarity === 'mythic' ? 1.5 : rarity === 'legendary' ? 1.3 : 1;
+    const rarityMult = RARITY_BASE_MULT[rarity];
     const namePrefix = rarity === 'mythic' ? 'Mythic ' : rarity === 'legendary' ? 'Ancient ' : '';
     const affixes = pickup.loot?.affixes ?? [];
     const mythicEffect = pickup.loot?.mythicEffect;

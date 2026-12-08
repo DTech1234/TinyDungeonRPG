@@ -71,7 +71,17 @@ export function affixLabel(a: Affix): string {
 
 /** Scrap/Essence yielded when salvaging an unwanted item - the core "old stuff is useless"
  * fix: every item is worth something, even a plain common one. */
-export function salvageYield(rarity: Rarity): { scrap: number; essence: number; core: number } {
+export function salvageYield(rarity: Rarity, depth = 1): { scrap: number; essence: number; core: number } {
+  const y = baseSalvageYield(rarity);
+  // Deeper items salvage for more Scrap, so crafting (Deepen every floor on a full kit) stays
+  // affordable late - the strategic player's edge. Players who never craft don't benefit.
+  return { ...y, scrap: Math.round(y.scrap * (1 + (depth - 1) / SALVAGE_DEPTH_STEP)) };
+}
+
+/** Every this many floors, salvage yields one more base amount of Scrap. */
+const SALVAGE_DEPTH_STEP = 12;
+
+function baseSalvageYield(rarity: Rarity): { scrap: number; essence: number; core: number } {
   switch (rarity) {
     case 'common':
       return { scrap: 1, essence: 0, core: 0 };
@@ -100,9 +110,29 @@ export function empowerCost(currentAffixCount: number): { scrap: number; essence
   return { scrap: n * 3, essence: n >= 3 ? 1 : 0 };
 }
 
-/** How much stronger a depth-N drop's affix rolls and base weapon damage are, vs depth 1. */
+/** Base weapon damage / armor multiplier per rarity - shared by drops and Ascend, so raising an
+ * item's rarity through crafting is a real power step (the strategic path to floor 50). */
+export const RARITY_BASE_MULT: Record<Rarity, number> = { common: 1, magic: 1.15, rare: 1.35, legendary: 1.7, mythic: 2.1 };
+
+/** Item power compounds per floor, at the same kind of rate monsters do (Encounters.ts), so
+ * gear from the current floor - found or Deepened - keeps up. Tuned with the balance bot so
+ * the first dungeon (floors 1-50) is finishable with good gear + crafting. */
+export const ITEM_POWER_GROWTH = 1.1;
+/** Percentage stats (crit, lifesteal, speed, cooldown...) must not compound - they grow gently and cap. */
+const PCT_STAT_PER_DEPTH = 0.03;
+const PCT_STAT_MAX_MULT = 2.2;
+const FLAT_STATS: ReadonlySet<AffixStat> = new Set<AffixStat>(['maxHealth', 'armor']);
+
+/** How much stronger a depth-N drop's flat stats (weapon damage, armor, max health) are, vs depth 1. */
 export function depthMultiplier(depth: number): number {
-  return 1 + (depth - 1) * 0.18;
+  return Math.pow(ITEM_POWER_GROWTH, depth - 1);
+}
+
+/** The multiplier a given affix stat actually gets from an item's depth multiplier. */
+export function statMult(stat: AffixStat, depthMult: number): number {
+  if (FLAT_STATS.has(stat)) return depthMult;
+  const depth = 1 + Math.log(Math.max(1, depthMult)) / Math.log(ITEM_POWER_GROWTH);
+  return Math.min(PCT_STAT_MAX_MULT, 1 + (depth - 1) * PCT_STAT_PER_DEPTH);
 }
 
 /**
@@ -131,7 +161,7 @@ function affixDef(stat: AffixStat) {
 export function rollAffixValue(stat: AffixStat, depthMult: number, quality?: number): number {
   const def = affixDef(stat);
   const t = quality ?? Math.random();
-  return Math.max(1, Math.round((def.min + t * (def.max - def.min)) * depthMult));
+  return Math.max(1, Math.round((def.min + t * (def.max - def.min)) * statMult(stat, depthMult)));
 }
 
 /** Where an existing affix value sits in its possible range at the item's depth, 0-1. Inverts
@@ -139,7 +169,7 @@ export function rollAffixValue(stat: AffixStat, depthMult: number, quality?: num
  * the integer rounding of the stored value; clamped because reforge/ascend can land marginally outside. */
 export function affixRollQuality(stat: AffixStat, value: number, depth: number): number {
   const def = affixDef(stat);
-  const base = value / depthMultiplier(depth);
+  const base = value / statMult(stat, depthMultiplier(depth));
   return Math.max(0, Math.min(1, (base - def.min) / (def.max - def.min)));
 }
 
