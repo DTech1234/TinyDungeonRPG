@@ -53,6 +53,8 @@ export class TalentScene implements Scene {
   private selectedBranch: TalentBranch = 'offense';
   private selectedSlot = 0;
   private tab: Tab = 'general';
+  /** Hover only changes the selection when the mouse moves (see AbilityScene). */
+  private lastPointer: { x: number; y: number } | null = null;
 
   constructor(private game: Game, private previous: GameplayScene) {
     // Drop clicks queued during gameplay so they can't spend a point the moment this opens.
@@ -163,10 +165,12 @@ export class TalentScene implements Scene {
     }
     if (input.wasJustPressed('Tab')) this.tab = this.tab === 'general' ? 'skills' : 'general';
 
-    if (input.pointer && input.pointerIsMouse) {
-      const hover = this.columnAt(input.pointer.x, input.pointer.y);
+    const p = input.pointer;
+    if (p && input.pointerIsMouse && (!this.lastPointer || p.x !== this.lastPointer.x || p.y !== this.lastPointer.y)) {
+      const hover = this.columnAt(p.x, p.y);
       if (hover >= 0) this.selectColumn(hover);
     }
+    this.lastPointer = p ? { x: p.x, y: p.y } : null;
     for (const click of input.consumeUiClicks()) {
       if (click.button === 0) this.handleClick(click.x, click.y);
     }

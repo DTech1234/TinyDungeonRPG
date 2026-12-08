@@ -14,6 +14,9 @@ const SLOTS: AbilitySlot[] = ['Q', 'W', 'E', 'R'];
 
 export class AbilityScene implements Scene {
   private selected = 0;
+  /** Pointer position last frame - hover only changes the selection when the mouse actually
+   * moves, so a cursor resting on a card can't override arrow-key selection every frame. */
+  private lastPointer: { x: number; y: number } | null = null;
 
   constructor(private game: Game, private previous: GameplayScene) {
     // Drop clicks queued during gameplay so they can't spend a point the moment this opens.
@@ -52,10 +55,12 @@ export class AbilityScene implements Scene {
       return;
     }
     // Mouse/touch: hovering a card selects it, clicking/tapping it spends a point.
-    if (input.pointer && input.pointerIsMouse) {
-      const hover = this.cardAt(input.pointer.x, input.pointer.y);
+    const p = input.pointer;
+    if (p && input.pointerIsMouse && (!this.lastPointer || p.x !== this.lastPointer.x || p.y !== this.lastPointer.y)) {
+      const hover = this.cardAt(p.x, p.y);
       if (hover >= 0) this.selected = hover;
     }
+    this.lastPointer = p ? { x: p.x, y: p.y } : null;
     for (const click of input.consumeUiClicks()) {
       const i = this.cardAt(click.x, click.y);
       if (i < 0) continue;
