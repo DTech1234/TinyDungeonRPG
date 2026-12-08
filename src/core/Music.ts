@@ -1,4 +1,4 @@
-import { SFX, audioSettings, saveAudioSettings } from './Audio';
+import { SFX, audioSettings, saveAudioSettings, volumeCurve } from './Audio';
 import menuUrl from '../assets/audio/music/menu_ashbringer.mp3';
 import explore1Url from '../assets/audio/music/explore1_dark_forest_theme.mp3';
 import explore2Url from '../assets/audio/music/explore2_dungeon_ambience.mp3';
@@ -26,7 +26,7 @@ export const MUSIC_ATTRIBUTION = 'Music: "Ashbringer" by William Hector, CC BY 4
 
 const warmed = new Set<TrackId>();
 const TRACK_CROSSFADE = 1.5;
-/** Overall scale so the 0-100% slider tops out at a sane level next to the SFX. */
+/** Fixed pre-limiter mix level (the player volume is applied after the limiter). */
 const BUS_SCALE = 0.8;
 const DUCK_LEVEL = 0.5;
 
@@ -42,6 +42,8 @@ interface Voice {
 class MusicManager {
   private bus: GainNode | null = null;
   private duckNode: GainNode | null = null;
+  /** Player volume, AFTER the limiter - before it, the limiter just undid volume changes. */
+  private volumeNode: GainNode | null = null;
   private current: Voice | null = null;
   private voices = new Set<Voice>();
   private wanted: TrackId | null = null;
@@ -53,7 +55,7 @@ class MusicManager {
 
   setVolume(v: number) {
     audioSettings.music = Math.min(1, Math.max(0, v));
-    if (this.bus) this.bus.gain.value = audioSettings.music * BUS_SCALE;
+    if (this.volumeNode) this.volumeNode.gain.value = volumeCurve(audioSettings.music);
     saveAudioSettings();
   }
 
@@ -98,8 +100,10 @@ class MusicManager {
     if (this.bus) return;
     const ctx = SFX.context;
     this.bus = ctx.createGain();
-    this.bus.gain.value = audioSettings.music * BUS_SCALE;
+    this.bus.gain.value = BUS_SCALE;
     this.duckNode = ctx.createGain();
+    this.volumeNode = ctx.createGain();
+    this.volumeNode.gain.value = volumeCurve(audioSettings.music);
     // Safety limiter: the quiet track is boosted a lot, so catch any stray peaks.
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -6;
@@ -109,7 +113,8 @@ class MusicManager {
     limiter.release.value = 0.25;
     this.bus.connect(this.duckNode);
     this.duckNode.connect(limiter);
-    limiter.connect(ctx.destination);
+    limiter.connect(this.volumeNode);
+    this.volumeNode.connect(ctx.destination);
   }
 
   private startVoice(track: TrackId, fadeIn: number) {

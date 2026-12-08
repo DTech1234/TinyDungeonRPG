@@ -7,10 +7,10 @@ import { Music } from '../core/Music';
 
 const PANEL_W = 380;
 const PANEL_H = 250;
-const SEG_W = 20;
-const SEG_GAP = 4;
 const SEG_H = 20;
-const BAR_W = 10 * SEG_W + 9 * SEG_GAP;
+const BAR_W = 200;
+/** Arrow-key step, in percent. */
+const KEY_STEP = 5;
 
 interface Row {
   label: string;
@@ -20,6 +20,9 @@ interface Row {
 
 export class PauseScene implements Scene {
   private selected = 0;
+  /** Row being dragged with the mouse/finger, or -1. */
+  private dragging = -1;
+  private lastSfxPreview = 0;
   private rows: Row[] = [
     { label: 'Music', get: () => audioSettings.music, set: (v) => Music.setVolume(v) },
     {
@@ -27,7 +30,12 @@ export class PauseScene implements Scene {
       get: () => audioSettings.sfx,
       set: (v) => {
         SFX.setSfxVolume(v);
-        SFX.pickup(); // audible feedback for the new level
+        // Audible feedback for the new level, throttled so dragging doesn't machine-gun it.
+        const now = performance.now();
+        if (now - this.lastSfxPreview > 120) {
+          this.lastSfxPreview = now;
+          SFX.pickup();
+        }
       },
     },
   ];
@@ -80,20 +88,33 @@ export class PauseScene implements Scene {
       }
       this.rows.forEach((row, i) => {
         const y = lay.rowY(i);
-        if (click.y < y - 4 || click.y > y + SEG_H + 4) return;
-        // The first segment doubles as the "0%" click target when already at 10%.
-        const seg = Math.floor((click.x - lay.barX) / (SEG_W + SEG_GAP));
-        if (click.x < lay.barX - 6 || click.x > lay.barX + BAR_W + 6 || seg < -1 || seg > 9) return;
+        if (click.y < y - 8 || click.y > y + SEG_H + 8) return;
+        if (click.x < lay.barX - 12 || click.x > lay.barX + BAR_W + 12) return;
         this.selected = i;
-        const target = Math.min(10, Math.max(0, seg + 1)) / 10;
-        row.set(target === row.get() && target === 0.1 ? 0 : target);
+        this.dragging = i;
+        row.set(this.valueAt(click.x, lay.barX));
       });
     }
+
+    // Drag: follow the pointer while the button/finger stays down.
+    if (this.dragging >= 0) {
+      if (!input.pointerHeld || !input.pointer) this.dragging = -1;
+      else {
+        const row = this.rows[this.dragging];
+        const v = this.valueAt(input.pointer.x, lay.barX);
+        if (v !== row.get()) row.set(v);
+      }
+    }
+  }
+
+  /** Slider value (0..1, whole percents) under screen x; the ends snap to 0% / 100%. */
+  private valueAt(x: number, barX: number): number {
+    return Math.round(Math.min(1, Math.max(0, (x - barX) / BAR_W)) * 100) / 100;
   }
 
   private step(index: number, dir: number) {
     const row = this.rows[index];
-    row.set(Math.min(10, Math.max(0, Math.round(row.get() * 10) + dir)) / 10);
+    row.set(Math.min(100, Math.max(0, Math.round(row.get() * 100) + dir * KEY_STEP)) / 100);
   }
 
   render(ctx: CanvasRenderingContext2D) {
@@ -111,20 +132,28 @@ export class PauseScene implements Scene {
 
     this.rows.forEach((row, i) => {
       const y = rowY(i);
-      const level = Math.round(row.get() * 10);
+      const pct = Math.round(row.get() * 100);
       const isSel = i === this.selected;
       ctx.textAlign = 'left';
       ctx.font = '15px system-ui, sans-serif';
       ctx.fillStyle = isSel ? '#ffe082' : '#d8cbe8';
       ctx.fillText(row.label, panelX + 24, y + 15);
-      for (let s = 0; s < 10; s++) {
-        ctx.fillStyle = s < level ? (isSel ? '#e8c766' : '#b89a4a') : 'rgba(255,255,255,0.12)';
-        ctx.fillRect(barX + s * (SEG_W + SEG_GAP), y, SEG_W, SEG_H);
-      }
+      // Track, fill and a round handle.
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(barX, y + 6, BAR_W, SEG_H - 12);
+      ctx.fillStyle = isSel ? '#e8c766' : '#b89a4a';
+      ctx.fillRect(barX, y + 6, (BAR_W * pct) / 100, SEG_H - 12);
+      ctx.beginPath();
+      ctx.arc(barX + (BAR_W * pct) / 100, y + SEG_H / 2, isSel ? 9 : 8, 0, Math.PI * 2);
+      ctx.fillStyle = isSel ? '#ffe9a0' : '#d8c08a';
+      ctx.fill();
+      ctx.strokeStyle = '#2a1f14';
+      ctx.lineWidth = 2;
+      ctx.stroke();
       ctx.textAlign = 'right';
       ctx.fillStyle = '#d8cbe8';
       ctx.font = '13px system-ui, sans-serif';
-      ctx.fillText(`${level * 10}%`, panelX + PANEL_W - 14, y + 15);
+      ctx.fillText(`${pct}%`, panelX + PANEL_W - 14, y + 15);
     });
 
     ctx.fillStyle = 'rgba(232,199,102,0.15)';
@@ -139,6 +168,6 @@ export class PauseScene implements Scene {
 
     ctx.fillStyle = '#8a7a9a';
     ctx.font = '12px system-ui, sans-serif';
-    ctx.fillText('Up/Down + Left/Right or click to adjust - Esc / P / Space to resume', w / 2, panelY + PANEL_H - 10);
+    ctx.fillText('Click or drag the sliders (or arrows, 5% steps) - Esc / P / Space to resume', w / 2, panelY + PANEL_H - 10);
   }
 }

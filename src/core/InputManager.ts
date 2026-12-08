@@ -27,6 +27,8 @@ export class InputManager {
   pointer: { x: number; y: number } | null = null;
   /** True when the most recent pointer event came from a mouse/pen rather than a finger. */
   pointerIsMouse = true;
+  /** True while the primary mouse button / a finger is held down on the canvas (for sliders). */
+  pointerHeld = false;
   private uiClicks: UiClick[] = [];
   private wheelAccum = 0;
   private lastLeftClick: { x: number; y: number; t: number } | null = null;
@@ -67,6 +69,7 @@ export class InputManager {
       this.pendingClick = { x, y };
       this.pointer = { x, y };
       this.pointerIsMouse = e.pointerType !== 'touch';
+      if (e.button === 0) this.pointerHeld = true;
 
       let double = false;
       if (e.button === 0) {
@@ -85,6 +88,11 @@ export class InputManager {
     canvas.addEventListener('pointerleave', () => {
       this.pointer = null;
     });
+    const release = () => {
+      this.pointerHeld = false;
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     canvas.addEventListener(
       'wheel',

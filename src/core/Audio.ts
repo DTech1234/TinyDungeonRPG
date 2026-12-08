@@ -19,7 +19,11 @@ const MONSTER_URLS = [growl1Url, growl2Url, snarlUrl, roarShortUrl, orcGruntUrl,
 const SETTINGS_KEY ='tinydungeon.audio';
 
 /** Music/SFX volumes in 0..1, persisted to localStorage. Shared by SFX and Music. */
-export const audioSettings = { music: 0.5, sfx: 0.8 };
+export const audioSettings = { music: 0.7, sfx: 0.8 };
+
+/** Slider (0..1) to gain. Ears hear loudness logarithmically, so a linear slider barely
+ * changes anything until the very bottom; squaring makes 50% sound about half as loud. */
+export const volumeCurve = (v: number) => v * v;
 
 try {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
@@ -38,7 +42,7 @@ export function saveAudioSettings() {
 }
 
 /** 0.5 master gain at the 80% default SFX volume, which is what the synthesized sounds were mixed at. */
-const sfxMasterGain = () => 0.5 * (audioSettings.sfx / 0.8);
+const sfxMasterGain = () => 0.5 * (volumeCurve(audioSettings.sfx) / volumeCurve(0.8));
 
 class AudioManager {
   private ctx: AudioContext | null = null;
