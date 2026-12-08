@@ -3,6 +3,7 @@ import type { Scene } from '../core/SceneManager';
 import { GameplayScene } from './GameplayScene';
 import { MenuScene } from './MenuScene';
 import { drawPanel, drawPanelTitle } from '../core/UiPanel';
+import { Music } from '../core/Music';
 import { CLASSES, type ClassId } from '../entities/Classes';
 import { HERO_BODIES, HAIR_PRESETS, CLOTHING_PRESETS, type HeroBody, type Ramp } from '../core/HeroPalettes';
 import {
@@ -105,6 +106,7 @@ export class CreatorScene implements Scene {
 
   enter() {
     document.body.classList.remove('scene-gameplay');
+    Music.play('menu');
   }
 
   private stepRow(index: number, dir: number) {

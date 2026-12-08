@@ -4,8 +4,33 @@
  * no external asset sourcing/licensing. Must be unlocked from a real user gesture
  * (browsers block audio autoplay) - call unlock() from a keydown/pointerdown handler.
  */
+const SETTINGS_KEY = 'tinydungeon.audio';
+
+/** Music/SFX volumes in 0..1, persisted to localStorage. Shared by SFX and Music. */
+export const audioSettings = { music: 0.5, sfx: 0.8 };
+
+try {
+  const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
+  if (saved && typeof saved.music === 'number') audioSettings.music = Math.min(1, Math.max(0, saved.music));
+  if (saved && typeof saved.sfx === 'number') audioSettings.sfx = Math.min(1, Math.max(0, saved.sfx));
+} catch {
+  // Corrupt or unavailable storage - keep defaults.
+}
+
+export function saveAudioSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(audioSettings));
+  } catch {
+    // Storage may be unavailable (private mode) - settings just won't persist.
+  }
+}
+
+/** 0.5 master gain at the 80% default SFX volume, which is what the synthesized sounds were mixed at. */
+const sfxMasterGain = () => 0.5 * (audioSettings.sfx / 0.8);
+
 class AudioManager {
   private ctx: AudioContext | null = null;
+  unlocked = false;
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private ambienceStarted = false;
@@ -27,7 +52,7 @@ class AudioManager {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.5;
+      this.master.gain.value = sfxMasterGain();
       this.master.connect(this.ctx.destination);
       this.noiseBuffer = this.makeNoiseBuffer(this.ctx);
     }
@@ -44,7 +69,19 @@ class AudioManager {
   unlock() {
     const { ctx } = this.ensure();
     if (ctx.state === 'suspended') ctx.resume();
+    this.unlocked = true;
     this.startAmbience();
+  }
+
+  /** The shared AudioContext (created on first use; only call after a user gesture). */
+  get context(): AudioContext {
+    return this.ensure().ctx;
+  }
+
+  setSfxVolume(v: number) {
+    audioSettings.sfx = Math.min(1, Math.max(0, v));
+    if (this.master) this.master.gain.value = sfxMasterGain();
+    saveAudioSettings();
   }
 
   private noiseBurst(duration: number, filterFreq: number, gainPeak: number, filterType: BiquadFilterType = 'lowpass', q = 1) {
@@ -202,7 +239,8 @@ class AudioManager {
     const { ctx, master } = this.ensure();
 
     const droneGain = ctx.createGain();
-    droneGain.gain.value = 0.05;
+    // Kept as a subtle bed under the music (~28% of its original 0.05 / 0.03 levels).
+    droneGain.gain.value = 0.014;
     droneGain.connect(master);
 
     for (const freq of [55, 58.5]) {
@@ -216,7 +254,7 @@ class AudioManager {
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.08;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.03;
+    lfoGain.gain.value = 0.0085;
     lfo.connect(lfoGain);
     lfoGain.connect(droneGain.gain);
     lfo.start();

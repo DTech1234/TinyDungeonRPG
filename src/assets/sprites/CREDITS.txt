@@ -490,3 +490,53 @@ Character creator (hero bodies + helmet overlays) - data in src/core/HeroPalette
    GLOVES_LOOKS / BOOTS_LOOKS sampled from the Kyrise CC BY 4.0 icons (same attribution as above). Where an
    icon has fewer than 4 usable tones, one tone is a hand-interpolated neighbor: chest 1 (darkest), chest 3
    (lightest), gloves/boots 2 and 4 (top highlight). CLOTHING/SKIN/HAIR presets use DT2's own palette colors.
+
+---
+
+MUSIC (src/assets/audio/music/) - all sourced from OpenGameArt.org; license verified on each track's page
+(2026-12-07). Files were converted to MP3 (LAME) from the source WAV/OGG where noted; audio content unaltered.
+
+1) menu_ashbringer.mp3 - "Ashbringer (Epic Main Menu Theme)" by William Hector
+   https://opengameart.org/content/ashbringer-epic-main-menu-theme
+   License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) -- ATTRIBUTION REQUIRED (show in-game,
+   e.g. next to the Kyrise icon credit on the main menu / credits screen).
+   Required attribution line:
+   "Music: \"Ashbringer\" by William Hector (opengameart.org/content/ashbringer-epic-main-menu-theme),
+    licensed CC BY 4.0 (creativecommons.org/licenses/by/4.0/)."
+   Source file: william_hector_-_ashbringer.wav (converted to MP3; no other changes).
+
+2) explore1_dark_forest_theme.mp3 - "Dark Forest Theme" by cynicmusic
+   https://opengameart.org/content/dark-forest-theme
+   License: CC0 (public domain). Attribution optional, author requests: "The Cynic Project / cynicmusic.com /
+   pixelsphere.org". Unmodified file GameMusic_ForestTheme_24_0.mp3.
+
+3) explore2_dungeon_ambience.mp3 - "Dungeon Ambience" by yd
+   https://opengameart.org/content/dungeon-ambience
+   License: CC0 (public domain), no attribution required.
+   Source file: dungeon002_0.ogg (converted to MP3; no other changes).
+
+4) boss_epic_boss_battle.mp3 - "Epic Boss Battle [Seamlessly Looping]" by Juhani Junkala (posted by SubspaceAudio)
+   https://opengameart.org/content/boss-battle-music
+   License: CC0 (public domain), no attribution required.
+   Source file: Juhani Junkala - Epic Boss Battle [Seamlessly Looping].wav (converted to MP3; no other changes).
+
+---
+
+MONSTER SFX (src/assets/audio/sfx/monsters/) - all CC0 (public domain), no attribution required; license verified
+on each OpenGameArt page (2026-12-07). Converted to mono 44.1 kHz MP3 (LAME, 112 kbps), leading silence trimmed,
+loudness-normalized (loudnorm, about -18 LUFS; horde_roar about -16 LUFS). No other edits.
+
+Pack A: "80 CC0 creature SFX" by Chasersgaming (CC0 Audio uploader: rubberduck)
+  https://opengameart.org/content/80-cc0-creature-sfx   License: CC0
+  growl_1.mp3        <- monster_01.ogg
+  growl_2.mp3        <- monster_04.ogg
+  snarl.mp3          <- monster_03.ogg
+  roar_short.mp3     <- roar_02.ogg
+  orc_grunt.mp3      <- troll_02.ogg
+  goblin_screech.mp3 <- scream_01.ogg
+  zombie_groan.mp3   <- grunt_01.ogg
+  demon_hiss.mp3     <- monster_07.ogg
+
+Pack B: "CC0 Deep Monster Roar" by trazzz123
+  https://opengameart.org/content/cc0-deep-monster-roar   License: CC0
+  horde_roar.mp3     <- monster_roar.wav (first 4 s of 7.2 s, 0.8 s fade-out, stereo to mono)

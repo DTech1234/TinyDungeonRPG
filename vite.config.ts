@@ -33,6 +33,20 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        // Music (~10 MB) is not precached; each track is cached the first time it plays.
+        // rangeRequests lets the <audio> element seek/stream from the cached copy offline.
+        runtimeCaching: [
+          {
+            urlPattern: /\.mp3$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'music',
+              rangeRequests: true,
+              cacheableResponse: { statuses: [200] },
+              expiration: { maxEntries: 8 },
+            },
+          },
+        ],
       },
     }),
   ],

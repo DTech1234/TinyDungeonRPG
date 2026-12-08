@@ -6,9 +6,13 @@ import { animationFramesReady } from './core/Animation';
 import { iconsReady } from './core/Icons';
 import { heroFramesReady } from './core/HeroRenderer';
 import { SFX } from './core/Audio';
+import { Music } from './core/Music';
 
 // Browsers block audio until a real user gesture - unlock on the first one, whichever comes first.
-const unlockAudio = () => SFX.unlock();
+const unlockAudio = () => {
+  SFX.unlock();
+  Music.onUnlock();
+};
 window.addEventListener('keydown', unlockAudio, { once: true });
 window.addEventListener('pointerdown', unlockAudio, { once: true });
 

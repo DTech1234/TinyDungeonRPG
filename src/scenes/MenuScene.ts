@@ -3,6 +3,7 @@ import type { Scene } from '../core/SceneManager';
 import { CreatorScene, sessionAppearanceFor } from './CreatorScene';
 import { getHeroFrames, heroFrame } from '../core/HeroRenderer';
 import { ICON_ATTRIBUTION } from '../core/Icons';
+import { Music, MUSIC_ATTRIBUTION } from '../core/Music';
 import { CLASSES, type ClassId } from '../entities/Classes';
 
 const CLASS_ORDER: ClassId[] = ['paladin', 'mage', 'archer'];
@@ -14,6 +15,7 @@ export class MenuScene implements Scene {
 
   enter() {
     document.body.classList.remove('scene-gameplay');
+    Music.play('menu');
   }
 
   update() {
@@ -100,7 +102,7 @@ export class MenuScene implements Scene {
 
     ctx.font = '10px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(168,155,194,0.6)';
-    const lines = wrapLines(ctx, ICON_ATTRIBUTION, Math.min(w - 32, 560));
+    const lines = wrapLines(ctx, `${ICON_ATTRIBUTION} ${MUSIC_ATTRIBUTION}`,Math.min(w - 32, 560));
     const lineH = 13;
     lines.forEach((line, i) => ctx.fillText(line, w / 2, h - 14 - (lines.length - 1 - i) * lineH));
   }

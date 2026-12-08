@@ -2,12 +2,14 @@ import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
 import { MenuScene } from './MenuScene';
 import { drawPanel } from '../core/UiPanel';
+import { Music } from '../core/Music';
 
 export class GameOverScene implements Scene {
   constructor(private game: Game, private levelReached: number, private depthReached: number = 1) {}
 
   enter() {
     document.body.classList.remove('scene-gameplay');
+    Music.stop(2);
   }
 
   update() {
