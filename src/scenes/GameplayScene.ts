@@ -82,7 +82,28 @@ const POTION_DROP_CHANCE = 0.3;
 const WEAPON_DROP_CHANCE = 0.1;
 const ARMOR_DROP_CHANCE = 0.1;
 const RUBY_DROP_SHARE = 0.2; // of the weapon-drop roll
-const MIN_RESPAWN_DISTANCE_FROM_PLAYER = 4;
+const MIN_RESPAWN_DISTANCE_FROM_PLAYER = 6;
+
+// Spawn packs (floor start and respawn): [maxDepth, min, max] bands, first band whose maxDepth >= depth applies.
+const PACK_BANDS: [number, number, number][] = [
+  [2, 1, 1],
+  [4, 1, 2],
+  [7, 2, 3],
+  [11, 2, 4],
+  [Infinity, 3, 5],
+];
+const MAX_PACK_SIZE = 6;
+const PACK_SPREAD = 2; // pack members land within this many tiles of the spawn point
+const PACK_MIXED_KIND_CHANCE = 0.15;
+const LIVING_ENEMIES_BASE = 40;
+const LIVING_ENEMIES_PER_DEPTH = 5;
+const LIVING_ENEMIES_MAX = 110;
+const DARK_LIVING_ENEMIES_BONUS = 15;
+
+function respawnPackSize(depth: number, rng: () => number = Math.random): number {
+  const [, min, max] = PACK_BANDS.find(([maxDepth]) => depth <= maxDepth)!;
+  return Math.min(MAX_PACK_SIZE, min + Math.floor(rng() * (max - min + 1)));
+}
 
 const ARMOR_PICKUP_KIND: Record<ArmorSlot, PickupKind> = {
   helmet: 'armor_helmet',
@@ -98,6 +119,8 @@ interface SpawnPointConfig {
   opts: SpawnBlueprint['opts'];
   respawnTime: number;
   depth: number;
+  /** Monsters this spot spawns at floor start AND on every respawn (rolled once per floor). */
+  packSize?: number;
 }
 
 const ELITE_AFFIXES: EliteAffix[] = ['shielded', 'enraged', 'volatile'];
@@ -137,6 +160,9 @@ function pseudoRandom01(n: number): number {
 // nears the stairs. ---
 const HORDE_THRESHOLDS = [0.15, 0.35, 0.55, 0.75, 0.9];
 const HORDE_SIZES = [4, 6, 8, 10, 14];
+const HORDE_SIZE_MULT = 1.35; // base boost over the original sizes
+const HORDE_DEPTH_GROWTH = 0.04; // extra size per floor beyond the first Dark Descent (floor 6)
+const HORDE_MAX_WAVE = 30;
 const HORDE_STAGGER = 1.5; // seconds over which one wave's spawns are spread
 const HORDE_MIN_PLAYER_DISTANCE = 2.5;
 const HORDE_DETECT_RANGE = 80;
@@ -314,8 +340,12 @@ export class GameplayScene implements Scene {
       const center = roomCenter(room);
       const jitterCol = Math.max(1, Math.floor(room.w / 3));
       const jitterRow = Math.max(1, Math.floor(room.h / 3));
-      const col = center.col + (((i * 7) % (jitterCol * 2 + 1)) - jitterCol);
-      const row = center.row + (((i * 5) % (jitterRow * 2 + 1)) - jitterRow);
+      // Jitter can land on a wall/crate/column (odd room shapes), so snap to open floor.
+      const { col, row } = findNearestWalkable(
+        this.map,
+        center.col + (((i * 7) % (jitterCol * 2 + 1)) - jitterCol),
+        center.row + (((i * 5) % (jitterRow * 2 + 1)) - jitterRow),
+      );
       const opts = {
         ...cfg.opts,
         damage: Math.round(cfg.opts.damage * (this.modifier.enemyDamageMult ?? 1)),
@@ -324,8 +354,12 @@ export class GameplayScene implements Scene {
         xpReward: Math.round(cfg.opts.xpReward * (this.modifier.enemyXpMult ?? 1)),
       };
       const respawnTime = Math.round(cfg.respawnTime * (this.modifier.respawnMult ?? 1));
-      return new SpawnPoint({ col, row, kind: cfg.kind, opts, respawnTime, depth });
+      return new SpawnPoint({ col, row, kind: cfg.kind, opts, respawnTime, depth, packSize: respawnPackSize(depth) });
     });
+    // Floor-start packs match what each spot will respawn later.
+    const startPacks: SpawnPoint[] = [];
+    for (const sp of this.spawnPoints) this.spawnPackMembers(sp, startPacks);
+    this.spawnPoints.push(...startPacks);
 
     // Loot rooms are picked from the middle of the run (excluding the first and the
     // stairs room) so chests never land in the same spot as the descent trigger.
@@ -566,6 +600,7 @@ export class GameplayScene implements Scene {
       }
     }
 
+    const packExtras: SpawnPoint[] = [];
     for (const sp of this.spawnPoints) {
       const enemy = sp.enemy;
       if (!enemy) continue;
@@ -623,9 +658,20 @@ export class GameplayScene implements Scene {
         sp.timer -= dt;
         if (sp.timer <= 0) {
           const dist = Math.hypot(this.player.col - sp.config.col, this.player.row - sp.config.row);
-          if (dist >= MIN_RESPAWN_DISTANCE_FROM_PLAYER) sp.spawn();
+          // packExtras are spawned this frame but not in spawnPoints yet, so count them too.
+          if (dist >= MIN_RESPAWN_DISTANCE_FROM_PLAYER && this.livingCount() + packExtras.length < this.livingCap()) {
+            sp.spawn();
+            this.spawnPackMembers(sp, packExtras);
+          }
         }
       }
+    }
+    if (packExtras.length > 0) this.spawnPoints.push(...packExtras);
+    // Drop finished one-shot spawns (pack members, horde) once their death fade is over.
+    if (this.spawnPoints.some((sp) => sp.config.respawnTime === Infinity && sp.enemy && !sp.enemy.isVisible)) {
+      this.spawnPoints = this.spawnPoints.filter(
+        (sp) => !(sp.config.respawnTime === Infinity && sp.enemy && !sp.enemy.isVisible),
+      );
     }
 
     if (this.isDark) this.updateDarkDescent(dt);
@@ -679,6 +725,46 @@ export class GameplayScene implements Scene {
 
     if (!this.player.isAlive) {
       this.game.scenes.change(new GameOverScene(this.game, this.player.level, this.depth));
+    }
+  }
+
+  private livingCount(): number {
+    let n = 0;
+    for (const sp of this.spawnPoints) if (sp.enemy?.isAlive) n++;
+    return n;
+  }
+
+  private livingCap(): number {
+    const base = Math.min(LIVING_ENEMIES_MAX, LIVING_ENEMIES_BASE + this.depth * LIVING_ENEMIES_PER_DEPTH);
+    return this.isDark ? base + DARK_LIVING_ENEMIES_BONUS : base;
+  }
+
+  /** Adds the rest of a respawn pack around the anchor as one-shot spawn points (they fight,
+   * pay out XP/loot through the normal death path, and never respawn on their own). */
+  private spawnPackMembers(anchor: SpawnPoint, out: SpawnPoint[]) {
+    const room = this.livingCap() - this.livingCount() - out.length;
+    const extra = Math.min((anchor.config.packSize ?? 1) - 1, room);
+    if (extra <= 0) return;
+    const others = this.spawnPoints.filter((s) => s !== anchor && s.config.respawnTime !== Infinity);
+    const taken: { col: number; row: number }[] = [];
+    for (const sp of this.spawnPoints) if (sp.enemy?.isAlive) taken.push(sp.enemy);
+    taken.push(...out.map((o) => o.config));
+    let placed = 0;
+    for (let attempt = 0; attempt < extra * 8 && placed < extra; attempt++) {
+      const col = anchor.config.col + Math.round((Math.random() * 2 - 1) * PACK_SPREAD);
+      const row = anchor.config.row + Math.round((Math.random() * 2 - 1) * PACK_SPREAD);
+      if (!this.map.isWalkable(col, row)) continue;
+      if (Math.hypot(col - this.player.col, row - this.player.row) < MIN_RESPAWN_DISTANCE_FROM_PLAYER) continue;
+      if (taken.some((t) => Math.hypot(t.col - col, t.row - row) < 0.9)) continue;
+      const src =
+        others.length > 0 && Math.random() < PACK_MIXED_KIND_CHANCE
+          ? others[Math.floor(Math.random() * others.length)].config
+          : anchor.config;
+      const config: SpawnPointConfig = { ...src, col, row, respawnTime: Infinity, packSize: 1 };
+      const member = new Enemy(col, row, { ...config.opts, kind: config.kind });
+      out.push(new SpawnPoint(config, member));
+      taken.push({ col, row });
+      placed++;
     }
   }
 
@@ -743,7 +829,8 @@ export class GameplayScene implements Scene {
     SFX.preloadMonsterSfx();
     SFX.hordeRoar();
     this.camera.shake(4, 0.3);
-    const count = HORDE_SIZES[index];
+    const depthMult = HORDE_SIZE_MULT * (1 + Math.max(0, this.depth - 6) * HORDE_DEPTH_GROWTH);
+    const count = Math.min(HORDE_MAX_WAVE, Math.round(HORDE_SIZES[index] * depthMult));
     const eliteCount = index >= 4 ? 2 : index >= 3 ? 1 : 0;
     for (let i = 0; i < count; i++) {
       const blueprint = this.hordeBlueprints[Math.floor(Math.random() * this.hordeBlueprints.length)];
@@ -753,6 +840,7 @@ export class GameplayScene implements Scene {
   }
 
   private spawnHordeEnemy(p: PendingHordeSpawn) {
+    if (this.livingCount() >= this.livingCap()) return;
     const pos = this.findHordeSpawnTile();
     if (!pos) return;
     const { blueprint } = p;
