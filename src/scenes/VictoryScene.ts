@@ -5,9 +5,6 @@ import { drawPanel } from '../core/UiPanel';
 import { Music } from '../core/Music';
 import { SFX } from '../core/Audio';
 
-/** First playtester to take on all 50 floors - credited on the end screen. */
-const SPECIAL_THANKS = 'Tristezinha Sofia';
-
 /** Seconds before Space/tap can leave, so a held attack key doesn't skip the screen. */
 const INPUT_DELAY = 2.5;
 
@@ -82,7 +79,7 @@ export class VictoryScene implements Scene {
 
     ctx.globalAlpha = fade;
     const panelW = Math.min(560, w - 32);
-    const panelH = 330;
+    const panelH = 230;
     const panelX = (w - panelW) / 2;
     const panelY = Math.max(16, (h - panelH) / 2);
     drawPanel(ctx, panelX, panelY, panelW, panelH);
@@ -104,27 +101,9 @@ export class VictoryScene implements Scene {
     ctx.font = '14px system-ui, sans-serif';
     ctx.fillText(`${this.className} - Level ${this.level} - 50 floors cleared`, cx, panelY + 118);
 
-    // Divider.
-    ctx.strokeStyle = 'rgba(232,199,102,0.45)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(panelX + 60, panelY + 142);
-    ctx.lineTo(panelX + panelW - 60, panelY + 142);
-    ctx.stroke();
-
-    ctx.fillStyle = '#e8c766';
-    ctx.font = 'bold 15px system-ui, sans-serif';
-    ctx.fillText('SPECIAL THANKS', cx, panelY + 176);
-    ctx.shadowColor = 'rgba(255,170,220,0.7)';
-    ctx.shadowBlur = 14 * pulse;
-    ctx.fillStyle = '#ffc4e6';
-    ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.fillText(SPECIAL_THANKS, cx, panelY + 216);
-    ctx.shadowBlur = 0;
     ctx.fillStyle = '#d8cbe8';
     ctx.font = 'italic 14px system-ui, sans-serif';
-    ctx.fillText('for braving the depths and testing every one of the 50 floors.', cx, panelY + 246);
-    ctx.fillText('Thank you for playing Tiny Dungeon RPG!', cx, panelY + 268);
+    ctx.fillText('Thank you for playing Tiny Dungeon RPG!', cx, panelY + 160);
 
     if (this.t >= INPUT_DELAY) {
       ctx.fillStyle = `rgba(216,203,232,${0.6 + 0.4 * Math.sin(this.t * 4)})`;
