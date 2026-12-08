@@ -70,8 +70,7 @@ import type { AbilitySlot } from '../core/InputManager';
 import { PauseScene } from './PauseScene';
 import { GameOverScene } from './GameOverScene';
 import { InventoryScene } from './InventoryScene';
-import { TalentScene } from './TalentScene';
-import { AbilityScene } from './AbilityScene';
+import { SkillsScene } from './SkillsScene';
 
 const ABILITY_SLOTS: AbilitySlot[] = ['Q', 'W', 'E', 'R'];
 
@@ -387,11 +386,11 @@ export class GameplayScene implements Scene {
       return;
     }
     if (this.game.input.wasTalentTogglePressed()) {
-      this.game.scenes.change(new TalentScene(this.game, this));
+      this.game.scenes.change(new SkillsScene(this.game, this, 'talents'));
       return;
     }
     if (this.game.input.wasAbilityScreenTogglePressed()) {
-      this.game.scenes.change(new AbilityScene(this.game, this));
+      this.game.scenes.change(new SkillsScene(this.game, this, 'abilities'));
       return;
     }
 
@@ -1097,7 +1096,7 @@ export class GameplayScene implements Scene {
 
     ctx.font = '10px system-ui, sans-serif';
     ctx.fillStyle = '#8a7a9a';
-    ctx.fillText('Click to move/attack - I or bag: inventory - T: talents - B: abilities - M: map - N: minimap', 22, 82);
+    ctx.fillText('Click to move/attack - I or bag: inventory - B/T: skills - M: map - N: minimap', 22, 82);
 
     // --- Bottom-center: Diablo-style health orb + ability bar ---
     const barY = h - 86;
