@@ -60,10 +60,23 @@ milestones 1-3). Worth a dedicated pass: confirm true offline play end-to-end, c
 service-worker precaching covers every new asset, check maskable icon support, run a Lighthouse
 PWA audit.
 
-### 2e. (Stretch) A real deploy target
+### 2e. (Stretch) A real deploy target — DONE 2026-12-07
+Live on Render (free static site) at https://tiny-dungeon-rpg.onrender.com. It auto-deploys on every push to `main`.
+
 Currently everything is tested via `npm run dev` on localhost. If mobile/touch is a real target
 (it's a stated goal from this project's original scope), being able to open the game on an actual
 phone over the internet - not just localhost - would let that get tested for real, not assumed.
+
+### 2f. Release versioning (added 2026-12-08, future)
+Git already tracks every change. What's missing is a clear **game version**, so players, telemetry and the leaderboard can tell builds apart.
+- **Version number:** semantic versioning in `package.json` (currently `0.1.0`), bumped on purpose:
+  - minor (`0.2.0`) for each finished milestone;
+  - patch (`0.2.1`) for bug-fix pushes.
+  - `1.0.0` is the first "real" public release.
+- **Tags and changelog:** add a git tag (`v0.2.0`) and a GitHub Release for each version, plus a short player-facing `CHANGELOG.md` ("What's new").
+- **In the game:** show the version (and short commit hash) small on the main menu, so playtest feedback can say which build it was. The same value feeds telemetry's `v` property (docs/telemetry-plan.md, Build config).
+- **Updates:** a "New version available — tap to update" message when the service worker finds a new build, instead of players silently running an old cached copy.
+- **Saves and leaderboard:** a save-file version number, so saves from older builds can be migrated instead of broken (ties into 2a Persistence). Leaderboard seasons can reset on chosen versions (telemetry plan, 8.7).
 
 ---
 *Written 2026-12-06. Revisit/re-scope this document as each phase is actually reached - it's a
