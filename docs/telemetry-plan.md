@@ -2,6 +2,7 @@
 
 Status: PLAN ONLY (no game code changed). Written 2026-12-08. Pricing and limits were checked on vendor sites that day.
 Scope: one milestone. Collect anonymous gameplay telemetry from a small friends playtest (about 5–50 players) on the free static Render deploy, so the owner and the AI assistant can see where the game should go.
+Added the same day: a public **Deepest Descent leaderboard** (player-chosen unique name, deepest floor reached, time taken), meant as a replay hook. See Section 8. It needs a small readable database, because PostHog can only receive data, not serve it back to the game.
 
 ---
 
@@ -81,6 +82,9 @@ M = must-have (this milestone). N = nice-to-have (add if cheap or later).
 | `settings_changed` | `PauseScene.exit` if values changed | `music`, `sfx` (0..1) | M |
 | `perf_sample` | Every 60 s while in gameplay | `avg_fps`, `p5_fps`, `long_frames` (>50 ms), `enemies`, `particles` | M |
 | `js_error` | `window.onerror` / `unhandledrejection` | `msg` (≤200 chars), `src_line`, `hash`, `scene`, `count_in_session` | M |
+| `lb_name_claimed` | Leaderboard name accepted by the server | `attempts` (how many names were already taken first), `renamed` (bool). Never the name itself. | M |
+| `lb_submit` | A new personal best is sent (Section 8) | `depth`, `run_time_s`, `new_best` (bool), `rank` (returned by the server), `offline_queued` (bool) | M |
+| `lb_view` | Leaderboard screen opened | `from` (menu/gameover), `had_name` (bool) | M |
 | `item_equipped` | `toggleEquip` | `slot`, `rarity`, `item_depth`, `was_upgrade` | N |
 | `skills_session` | `SkillsScene` exit | `tab`, `open_s`, `spent` | N |
 | `run_end` | Death or tab close mid-run | `reason`, `max_depth`, `level`, `run_time_s` | N (derive from death/session_end) |
@@ -95,7 +99,7 @@ Funnel steps (drop-off): `session_start → creator_open → run_start → floor
 
 - **Player id:** `crypto.randomUUID()` stored in `localStorage['tdr.tm.pid']` on first launch. It is never linked to a name, email or account.
 - **Session id:** a new UUID on each app launch, or after 30+ minutes hidden (`lastSeen` in `localStorage`). **run_id:** a new UUID in `CreatorScene.start()`.
-- **No PII:** no names, emails or free text. Error messages are truncated, and URLs in them are stripped to the path. PostHog's "Discard client IP data" is ON, so no IP is stored. Events are sent as anonymous (`$process_person_profile: false`).
+- **No PII:** no names, emails or free text in telemetry. The one exception is the leaderboard name (Section 8). The player types it on purpose to be shown publicly, it lives only in the leaderboard database, and it is **never** attached to PostHog events. Error messages are truncated, and URLs in them are stripped to the path. PostHog's "Discard client IP data" is ON, so no IP is stored. Events are sent as anonymous (`$process_person_profile: false`).
 - **Notice + opt-out:** one small line at the bottom of `MenuScene`: *"Anonymous gameplay stats help improve the game — Stats: ON (press S / tap to toggle)"*. The choice is stored in `localStorage['tdr.tm.optout']`. Opting out clears the queue and stops all sending immediately.
 - **Disabled when:** `import.meta.env.DEV`, or `VITE_TELEMETRY_KEY` is missing, or the player opted out. Optional: if `navigator.doNotTrack === '1'` or `navigator.globalPrivacyControl`, default to OFF, but the player can still opt in.
 - Retention follows PostHog Free (1 year). The owner can delete the project at any time.
@@ -225,3 +229,137 @@ Always filter by `properties.v` when comparing before and after a balance change
 | Privacy expectations / local law | Anonymous ids, IP discarded, a visible notice and a one-tap opt-out. Nothing personal is ever sent. |
 
 Sources (checked 2026-12-08): posthog.com/pricing, posthog.com/docs/api/capture, posthog.com/docs/api/queries, posthog.com/docs/model-context-protocol, supabase.com/pricing, developers.cloudflare.com/d1/platform/pricing, render.com/docs/free, render.com/docs/redirects-rewrites, umami.is/pricing, plausible.io, developers.google.com/apps-script/guides/services/quotas.
+
+---
+
+## 8. Leaderboard — "Deepest Descent"
+
+**Why:** a public ranking gives a strong reason to start another run ("I got to floor 12 — can I beat Ana's 14?"). Ranking on **depth first, time second** rewards two different skills. Pushing deeper is about survival and build, and a faster time at the same depth is about clearing speed. That is how a top run stays beatable even after someone matches its depth.
+
+### 8.1 What is recorded
+
+| Field | Meaning |
+|---|---|
+| `name` | Free name chosen by the player. 3–16 characters: letters, digits, space, `_` and `-`. Spaces are trimmed and collapsed. **Unique, ignoring case** ("Dan" and "dan" are the same name). |
+| `depth` | Deepest floor reached in a single run. A floor counts when the player **arrives on it** (`floor_enter`), not when it is cleared. |
+| `time_ms` | Run clock when that depth was reached (see 8.2). |
+| `class` | `paladin` for now. Stored so per-class boards are possible once Mage and Archer are released. |
+| `achieved_at`, `v`, `run_id` | Date, build version and run id, used for auditing and for resetting a season after big balance changes. |
+
+**One row per name, holding that name's best run.** A run replaces the stored row only if it is better.
+
+**Sort order:** `depth DESC, time_ms ASC, achieved_at ASC`. A deeper floor always wins. At the same depth the faster time wins. If both are equal, whoever got there first wins.
+
+### 8.2 The run clock (new; nothing like it exists in the code yet)
+- It starts at 0 in `CreatorScene.start()`, when the run starts on floor 1.
+- It is stored on the run, like `depth` or `run_id`, and carried across `descend()`.
+- It **counts** while the run is active, **including** the Inventory and Skills screens. If it didn't, players could plan their builds in a frozen world for free.
+- It **stops** on the Pause screen and while the tab is hidden (`visibilitychange`), so a phone in a pocket doesn't wreck a run.
+- It accumulates the **clamped** frame `dt`, the same value the game logic uses, so time always matches simulated play.
+- The HUD shows it as a small `mm:ss` under the minimap, so players race against it knowingly. The game-over screen shows "Floor 9 in 14:32 — your best: Floor 8 in 12:10" and the player's rank.
+- **Future persistence milestone:** if boss floors become waypoints, a run that starts from a waypoint skips floors. Such runs must be marked `eligible: false` and kept off the board. Otherwise they need their own board.
+
+### 8.3 Claiming a unique name (no accounts, no email)
+1. The first time the player opens the leaderboard, or reaches floor 2 without a name, a prompt asks: *"Choose a name for the leaderboard (public)"*, with a **Skip** option. Skipping keeps playing and asks again only from the game-over screen.
+2. The canvas can't receive typed text on mobile, so the engineer adds a real HTML `<input>` overlaid on the canvas. That brings up the phone keyboard; `maxlength=16`, `autocomplete=off`, `enterkeyhint=done`.
+3. The client checks the format and a small blocklist of offensive words, then calls `claim_name(name)`.
+   - If the name is free, the server returns a random **secret token**. The game stores it in `localStorage['tdr.lb.token']`, with the name in `tdr.lb.name`.
+   - If the name is taken, the server replies "name taken" and the prompt asks for another one, suggesting `Name2` / `Name_07`.
+4. Only someone holding the token can submit scores for that name, so nobody can post under someone else's name. Renaming uses the same token and keeps the best score.
+5. Clearing browser data loses the token, and with it the name. That's acceptable for a friends playtest. If a friend asks, the owner can delete or free a name from the database dashboard.
+
+### 8.4 Backend: Supabase (Alternative A from Section 1, used only for this)
+PostHog can't serve the board back to the game: its key is write-only by design. The leaderboard therefore needs a small database the game can **read**, which enforces unique names and checks tokens. Supabase's free tier fits:
+- Postgres gives a real case-insensitive unique index.
+- Read-only access can be public.
+- Writes go only through two server functions.
+- No server code to host.
+
+```sql
+create extension if not exists pgcrypto;
+
+create table lb_players (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null check (char_length(name) between 3 and 16 and name ~ '^[A-Za-z0-9 _-]+$'),
+  token_hash  text not null,                 -- sha256 of the secret; the token itself is never stored
+  created_at  timestamptz not null default now()
+);
+create unique index lb_players_name_ci on lb_players (lower(name));
+
+create table lb_scores (
+  player_id   uuid primary key references lb_players(id) on delete cascade,
+  depth       int  not null check (depth between 1 and 999),
+  time_ms     int  not null check (time_ms > 0),
+  class       text not null default 'paladin',
+  run_id      uuid,
+  v           text,
+  achieved_at timestamptz not null default now()
+);
+
+alter table lb_players enable row level security;   -- no policies = anon can't touch tables directly
+alter table lb_scores  enable row level security;
+
+-- Public, read-only view (no tokens). Rank computed server-side.
+create view leaderboard with (security_invoker = false) as
+  select rank() over (order by s.depth desc, s.time_ms asc, s.achieved_at asc) as rank,
+         p.name, s.depth, s.time_ms, s.class, s.achieved_at
+  from lb_scores s join lb_players p on p.id = s.player_id;
+grant select on leaderboard to anon;
+
+-- claim_name(name) -> token | raises 'name_taken'
+-- submit_score(token, depth, time_ms, class, run_id, v) -> { rank, best_depth, best_time_ms, new_best }
+--   * security definer; looks up player by sha256(token)
+--   * plausibility: rejects time_ms < depth * 20000 (20 s/floor minimum; tune from telemetry floor durations)
+--   * rate limit: ignore submits < 5 s apart per player
+--   * upsert only if depth > old.depth or (depth = old.depth and time_ms < old.time_ms)
+-- rename(token, new_name) -> ok | 'name_taken'
+```
+(The engineer writes the bodies of the three functions. Each one is about 15 lines of PL/pgSQL.)
+
+**Client calls** (plain `fetch`, no SDK, with the public anon key as `apikey`):
+- **Read:** `GET {SUPABASE_URL}/rest/v1/leaderboard?select=*&order=rank&limit=50`.
+- **"Around me":** `...&rank=gte.{myRank-3}&rank=lte.{myRank+3}`, so a player at rank 40 still sees their neighbours.
+- **Write:** `POST {SUPABASE_URL}/rest/v1/rpc/submit_score` (and `claim_name`, `rename`).
+
+**Env vars (public):** `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`, in `render.yaml`. The anon key is safe to ship *because* the tables are locked behind RLS and every write goes through the functions. The **service_role key stays on the dev machine only** and is never committed.
+
+**Fallback:** Cloudflare Worker + D1 (Alternative B), the same design with a `UNIQUE COLLATE NOCASE` name column. Choose it if the Supabase pause (8.6) turns out to be annoying.
+
+### 8.5 When scores are sent, and offline behaviour
+- **When:** on each `floor_enter` where `depth > this run's previous best depth`, so at most one submit per new floor. The client already knows the player's stored best and only sends if this run can beat it. Death doesn't need a submit, since progress was saved floor by floor. This also means a closed tab or crash never loses a record.
+- **Offline:** an unsent best is kept in `localStorage['tdr.lb.pending']` (only the single best is kept) and retried on `online`, on the next launch and when the leaderboard opens.
+- **Viewing:** the last fetched board is cached in `localStorage`. Offline, it is shown with "last updated 2 h ago", so the PWA's offline-first promise holds.
+- **Never blocks the game:** like Telemetry, every call is wrapped in `try/catch` with a 5 s timeout, and failures are silent apart from a small "offline" tag on the board.
+
+### 8.6 Where it shows up (UI)
+- **Main menu:** a "Leaderboard" button that shows the top 10, the player's own row highlighted, and "around me" when they are outside the top 10.
+- **Game over:** the run's result, the personal best, the current rank, and a "Your run would rank #7!" teaser if the player has no name yet. That is the best moment to ask for one.
+- **HUD:** the run clock (8.2). Optional: "Next: beat #6 Ana — Floor 11" as a small line. That's a strong motivator; add it if cheap.
+
+### 8.7 Cheating & moderation (honest expectations)
+The game runs fully in the browser, so a determined player can fake any score: there is no server-side game simulation. For a friends playtest, the following is enough:
+- The token stops impersonation.
+- The plausibility floor (minimum time per depth) and the rate limit block casual console tampering.
+- The owner can delete a row or a name in the Supabase table editor in seconds.
+- `v` lets us **reset the board (a new "season")** after big balance changes, so old easier runs don't stay on top forever.
+
+### 8.8 Owner setup (about 10 minutes, once)
+1. Sign up at supabase.com, create a project called "tiny-dungeon-lb" and pick the region nearest the friends.
+2. Paste the SQL from 8.4, plus the function bodies the engineer provides, into the SQL editor and run it.
+3. Send the engineer the **Project URL** and the **anon public key**. Keep the service_role key private.
+4. Note: free projects **pause after 7 days with no activity**. While friends are playing, the daily reads and writes keep it awake. After a quiet week, press "Restore" in the dashboard. While paused, the game shows the cached board and queues the player's best.
+
+### 8.9 Analysis
+- Leaderboard data is a direct SQL table, so the assistant can query it from the Supabase SQL editor or the REST API with the service key kept locally.
+  - Depth distribution: `select depth, count(*) from lb_scores group by 1 order by 1`.
+  - Time per floor at the top: `select name, depth, time_ms/1000/depth as s_per_floor from leaderboard limit 20`.
+- Replay effect, in PostHog: compare runs per player and return rate (`sessions_total`) for players with `lb_name_claimed` vs without, and check whether `lb_view` precedes a new `run_start` within 2 minutes.
+
+### 8.10 Effort
+About half an engineer session on top of the telemetry milestone:
+- `src/core/Leaderboard.ts` (~150 LOC: claim, submit, fetch, cache, pending queue)
+- the run clock
+- the HTML name-input overlay
+- the leaderboard panel (menu and game over)
+- the HUD clock
+- the SQL and functions
