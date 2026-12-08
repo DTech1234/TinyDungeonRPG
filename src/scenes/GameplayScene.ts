@@ -356,6 +356,13 @@ export class GameplayScene implements Scene {
       const respawnTime = Math.round(cfg.respawnTime * (this.modifier.respawnMult ?? 1));
       return new SpawnPoint({ col, row, kind: cfg.kind, opts, respawnTime, depth, packSize: respawnPackSize(depth) });
     });
+    // Build marker (until real versioning exists): on floor 1 the spawn spot closest to the
+    // player is always a pair, so it's easy to see the latest build is live.
+    if (depth === 1 && this.spawnPoints.length > 0) {
+      const d = (sp: SpawnPoint) => Math.hypot(sp.config.col - this.player.col, sp.config.row - this.player.row);
+      const closest = this.spawnPoints.reduce((a, b) => (d(b) < d(a) ? b : a));
+      closest.config.packSize = Math.max(closest.config.packSize ?? 1, 2);
+    }
     // Floor-start packs match what each spot will respawn later.
     const startPacks: SpawnPoint[] = [];
     for (const sp of this.spawnPoints) this.spawnPackMembers(sp, startPacks);
