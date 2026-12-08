@@ -1,0 +1,17 @@
+# Dependabot: opens pull requests for security fixes and weekly dependency updates.
+# Security *alerts* themselves are switched on in the repo's Settings -> Code security.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for all build tooling (vite, plugin, typescript) instead of one each.
+      build-tooling:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
