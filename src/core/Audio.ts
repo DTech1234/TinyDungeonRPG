@@ -4,7 +4,19 @@
  * no external asset sourcing/licensing. Must be unlocked from a real user gesture
  * (browsers block audio autoplay) - call unlock() from a keydown/pointerdown handler.
  */
-const SETTINGS_KEY = 'tinydungeon.audio';
+import growl1Url from '../assets/audio/sfx/monsters/growl_1.mp3';
+import growl2Url from '../assets/audio/sfx/monsters/growl_2.mp3';
+import snarlUrl from '../assets/audio/sfx/monsters/snarl.mp3';
+import roarShortUrl from '../assets/audio/sfx/monsters/roar_short.mp3';
+import orcGruntUrl from '../assets/audio/sfx/monsters/orc_grunt.mp3';
+import goblinScreechUrl from '../assets/audio/sfx/monsters/goblin_screech.mp3';
+import zombieGroanUrl from '../assets/audio/sfx/monsters/zombie_groan.mp3';
+import demonHissUrl from '../assets/audio/sfx/monsters/demon_hiss.mp3';
+import hordeRoarUrl from '../assets/audio/sfx/monsters/horde_roar.mp3';
+
+const MONSTER_URLS = [growl1Url, growl2Url, snarlUrl, roarShortUrl, orcGruntUrl, goblinScreechUrl, zombieGroanUrl, demonHissUrl];
+
+const SETTINGS_KEY ='tinydungeon.audio';
 
 /** Music/SFX volumes in 0..1, persisted to localStorage. Shared by SFX and Music. */
 export const audioSettings = { music: 0.5, sfx: 0.8 };
@@ -230,6 +242,55 @@ class AudioManager {
       this.tone(f, 1.4 - i * 0.15, 'sine', 0.2 / (1 + i * 0.6));
     });
     setTimeout(() => this.tone(1047, 0.9, 'sine', 0.08), 140);
+  }
+
+  private monsterBuffers: AudioBuffer[] | null = null;
+  private hordeBuffer: AudioBuffer | null = null;
+  private monsterLoading = false;
+  private lastMonsterIdx = -1;
+
+  /** Fetches and decodes the Dark Descent monster files once; safe to call repeatedly. Until the
+   * decode finishes, monsterCry()/hordeRoar() are silent no-ops. */
+  preloadMonsterSfx() {
+    if (this.monsterLoading || !this.unlocked) return;
+    this.monsterLoading = true;
+    const { ctx } = this.ensure();
+    const load = (url: string) =>
+      fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then((data) => ctx.decodeAudioData(data));
+    Promise.all(MONSTER_URLS.map(load))
+      .then((bufs) => (this.monsterBuffers = bufs))
+      .catch(() => (this.monsterLoading = false));
+    load(hordeRoarUrl)
+      .then((b) => (this.hordeBuffer = b))
+      .catch(() => {});
+  }
+
+  private playBuffer(buffer: AudioBuffer, rate: number, gainValue: number) {
+    const { ctx, master } = this.ensure();
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+    const gain = ctx.createGain();
+    gain.gain.value = gainValue;
+    src.connect(gain);
+    gain.connect(master);
+    src.start();
+  }
+
+  /** One random monster sound (never the same twice in a row, +-10% pitch), at most ~4 per second. */
+  monsterCry() {
+    const bufs = this.monsterBuffers;
+    if (!bufs || !this.allow('monsterCry', 0.25)) return;
+    let idx = Math.floor(Math.random() * bufs.length);
+    if (idx === this.lastMonsterIdx) idx = (idx + 1) % bufs.length;
+    this.lastMonsterIdx = idx;
+    this.playBuffer(bufs[idx], 0.9 + Math.random() * 0.2, 0.9);
+  }
+
+  hordeRoar() {
+    if (this.hordeBuffer) this.playBuffer(this.hordeBuffer, 1, 1);
   }
 
   /** Quiet, ever-present low drone so the dungeon doesn't feel like dead silence. */

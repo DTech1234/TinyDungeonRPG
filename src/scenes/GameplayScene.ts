@@ -134,12 +134,53 @@ function pseudoRandom01(n: number): number {
   return x - Math.floor(x);
 }
 
+// --- Dark Descent (the floor after each boss): darkness grows and hordes arrive as the player
+// nears the stairs. ---
+const HORDE_THRESHOLDS = [0.15, 0.35, 0.55, 0.75, 0.9];
+const HORDE_SIZES = [4, 6, 8, 10, 14];
+const HORDE_STAGGER = 1.5; // seconds over which one wave's spawns are spread
+const HORDE_MIN_PLAYER_DISTANCE = 2.5;
+const HORDE_DETECT_RANGE = 80;
+const DARK_MIN_VISIBILITY = 0.2; // fraction of normal vision left at the stairs (80% reduced)
+const DARK_MAX_ALPHA = 0.92;
+const DARK_RAMP_PROGRESS = 0.3; // darkness fades in over the first 30% of progress
+const DARK_BANNER_TIME = 3.5;
+const LIGHT_MASK_SIZE = 256;
+
+let lightMask: HTMLCanvasElement | null = null;
+/** Pre-rendered once: transparent center easing to opaque at the rim, scaled per frame instead
+ * of building a full-screen radial gradient every frame. */
+function getLightMask(): HTMLCanvasElement {
+  if (lightMask) return lightMask;
+  const c = document.createElement('canvas');
+  c.width = c.height = LIGHT_MASK_SIZE;
+  const g = c.getContext('2d')!;
+  const half = LIGHT_MASK_SIZE / 2;
+  const grad = g.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, 'rgba(2,1,6,0)');
+  grad.addColorStop(0.3, 'rgba(2,1,6,0)');
+  grad.addColorStop(0.6, 'rgba(2,1,6,0.35)');
+  grad.addColorStop(0.85, 'rgba(2,1,6,0.75)');
+  grad.addColorStop(1, 'rgba(2,1,6,1)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, LIGHT_MASK_SIZE, LIGHT_MASK_SIZE);
+  lightMask = c;
+  return c;
+}
+
+interface PendingHordeSpawn {
+  delay: number;
+  blueprint: SpawnBlueprint;
+  elite?: EliteAffix;
+}
+
 class SpawnPoint {
   timer = 0;
   enemy: Enemy | null = null;
 
-  constructor(public config: SpawnPointConfig) {
-    this.spawn();
+  constructor(public config: SpawnPointConfig, enemy?: Enemy) {
+    if (enemy) this.enemy = enemy;
+    else this.spawn();
   }
 
   /** Re-rolled on every respawn (not fixed per spawn point) so a given room keeps being a
@@ -183,6 +224,16 @@ export class GameplayScene implements Scene {
   private bossDefeatedHandled = false;
   private sealedHintCooldown = 0;
 
+  // --- Dark Descent state (only used when modifier.id === 'dark') ---
+  private readonly isDark: boolean;
+  private distToStairs: Int32Array | null = null;
+  private startDist = 1;
+  private darkProgress = 0;
+  private nextWave = 0;
+  private pendingHorde: PendingHordeSpawn[] = [];
+  private hordeBlueprints: SpawnBlueprint[] = [];
+  private darkBannerTimer = 0;
+
   constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin', appearance?: Appearance) {
     const onBossFloor = isBossFloor(depth);
     const { map, rooms, columns, fountains, traps, roomEntrances } = createDungeonMap(depth, onBossFloor);
@@ -202,6 +253,7 @@ export class GameplayScene implements Scene {
     this.camera = new Camera(game.canvas);
     this.vfx = new VfxSystem(this.camera, this.particles);
     this.modifier = rollFloorModifier(depth);
+    this.isDark = this.modifier.id === 'dark';
 
     const startRoom = rooms[0] ?? { x: 2, y: 2, w: 4, h: 4 };
     const startCenter = roomCenter(startRoom);
@@ -230,6 +282,12 @@ export class GameplayScene implements Scene {
     // Stairs breadcrumb trail (wayfinding/balance milestone) - computed once per floor load,
     // never per frame.
     this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
+    if (this.isDark) {
+      this.distToStairs = this.computeDistanceField(stairsPos);
+      this.startDist = Math.max(1, this.distanceToStairs(this.player.col, this.player.row));
+      this.hordeBlueprints = buildSpawnBlueprints(depth);
+      this.darkBannerTimer = DARK_BANNER_TIME;
+    }
 
     if (onBossFloor) {
       const bossPos = findNearestWalkable(this.map, stairsCenter.col, stairsCenter.row);
@@ -261,6 +319,7 @@ export class GameplayScene implements Scene {
         damage: Math.round(cfg.opts.damage * (this.modifier.enemyDamageMult ?? 1)),
         maxHealth: Math.round(cfg.opts.maxHealth * (this.modifier.enemyHealthMult ?? 1)),
         speed: cfg.opts.speed * (this.modifier.enemySpeedMult ?? 1),
+        xpReward: Math.round(cfg.opts.xpReward * (this.modifier.enemyXpMult ?? 1)),
       };
       const respawnTime = Math.round(cfg.respawnTime * (this.modifier.respawnMult ?? 1));
       return new SpawnPoint({ col, row, kind: cfg.kind, opts, respawnTime, depth });
@@ -295,6 +354,7 @@ export class GameplayScene implements Scene {
   enter() {
     document.body.classList.add('scene-gameplay');
     Music.playGameplay(this.depth, !!this.boss?.isAlive);
+    if (this.isDark) SFX.preloadMonsterSfx();
   }
 
   exit() {
@@ -345,6 +405,13 @@ export class GameplayScene implements Scene {
     } else if (click) {
       const world = this.camera.screenToWorld(click.x, click.y);
       this.player.setClickTarget(world.col, world.row, this.livingEnemies);
+    }
+
+    if (import.meta.env.DEV && input.wasJustPressed('Backslash')) {
+      // Dev shortcut: jump to the next Dark Descent floor (depth 6, 11, 16...).
+      const next = (Math.floor((this.depth - 1) / 5) + 1) * 5 + 1;
+      this.game.scenes.change(new GameplayScene(this.game, next, this.player));
+      return;
     }
 
     this.camera.updateShake(dt);
@@ -543,6 +610,8 @@ export class GameplayScene implements Scene {
       }
     }
 
+    if (this.isDark) this.updateDarkDescent(dt);
+
     for (const chest of this.chests) {
       const loot = chest.tryOpen(this.player);
       if (loot) {
@@ -593,6 +662,172 @@ export class GameplayScene implements Scene {
     if (!this.player.isAlive) {
       this.game.scenes.change(new GameOverScene(this.game, this.player.level, this.depth));
     }
+  }
+
+  /** BFS distance (in walkable tiles) from `from` to every tile; -1 where unreachable. */
+  private computeDistanceField(from: { col: number; row: number }): Int32Array {
+    const { width, height } = this.map;
+    const dist = new Int32Array(width * height).fill(-1);
+    const queue: number[] = [from.row * width + from.col];
+    dist[queue[0]] = 0;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const idx = queue[qi];
+      const col = idx % width;
+      const row = (idx - col) / width;
+      for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const c = col + dc;
+        const r = row + dr;
+        if (!this.map.isWalkable(c, r)) continue;
+        const n = r * width + c;
+        if (dist[n] !== -1) continue;
+        dist[n] = dist[idx] + 1;
+        queue.push(n);
+      }
+    }
+    return dist;
+  }
+
+  /** Path distance to the stairs from a world position (a table lookup, no search). */
+  private distanceToStairs(col: number, row: number): number {
+    const c = Math.round(col);
+    const r = Math.round(row);
+    if (!this.distToStairs || c < 0 || r < 0 || c >= this.map.width || r >= this.map.height) return this.startDist;
+    const d = this.distToStairs[r * this.map.width + c];
+    return d < 0 ? this.startDist : d;
+  }
+
+  private rawDarkProgress(): number {
+    return Math.min(1, Math.max(0, 1 - this.distanceToStairs(this.player.col, this.player.row) / this.startDist));
+  }
+
+  /** Full-vision radius in screen pixels, shrinking to DARK_MIN_VISIBILITY of that at the stairs. */
+  private visionRadiusPx(progress: number, w: number, h: number): number {
+    return (Math.hypot(w, h) / 2) * (1 - (1 - DARK_MIN_VISIBILITY) * progress);
+  }
+
+  private updateDarkDescent(dt: number) {
+    this.darkBannerTimer = Math.max(0, this.darkBannerTimer - dt);
+    const raw = this.rawDarkProgress();
+    this.darkProgress += (raw - this.darkProgress) * Math.min(1, dt * 3);
+
+    while (this.nextWave < HORDE_THRESHOLDS.length && raw >= HORDE_THRESHOLDS[this.nextWave]) {
+      this.startWave(this.nextWave++);
+    }
+
+    for (const p of this.pendingHorde) p.delay -= dt;
+    if (this.pendingHorde.some((p) => p.delay <= 0)) {
+      for (const p of this.pendingHorde) if (p.delay <= 0) this.spawnHordeEnemy(p);
+      this.pendingHorde = this.pendingHorde.filter((p) => p.delay > 0);
+    }
+  }
+
+  private startWave(index: number) {
+    SFX.preloadMonsterSfx();
+    SFX.hordeRoar();
+    this.camera.shake(4, 0.3);
+    const count = HORDE_SIZES[index];
+    const eliteCount = index >= 4 ? 2 : index >= 3 ? 1 : 0;
+    for (let i = 0; i < count; i++) {
+      const blueprint = this.hordeBlueprints[Math.floor(Math.random() * this.hordeBlueprints.length)];
+      const elite = i < eliteCount ? ELITE_AFFIXES[Math.floor(Math.random() * ELITE_AFFIXES.length)] : undefined;
+      this.pendingHorde.push({ delay: (i / count) * HORDE_STAGGER, blueprint, elite });
+    }
+  }
+
+  private spawnHordeEnemy(p: PendingHordeSpawn) {
+    const pos = this.findHordeSpawnTile();
+    if (!pos) return;
+    const { blueprint } = p;
+    const enemy = new Enemy(pos.col, pos.row, {
+      ...blueprint.opts,
+      xpReward: Math.round(blueprint.opts.xpReward * (this.modifier.enemyXpMult ?? 1)),
+      kind: blueprint.kind,
+      elite: p.elite,
+    });
+    enemy.detectRange = HORDE_DETECT_RANGE;
+    this.spawnPoints.push(
+      new SpawnPoint(
+        { col: pos.col, row: pos.row, kind: blueprint.kind, opts: blueprint.opts, respawnTime: Infinity, depth: this.depth },
+        enemy,
+      ),
+    );
+    this.particles.burst(pos.col, pos.row, 14, '#1a1226', { speed: 1.4, life: 0.9, size: 8, gravity: -0.8 });
+    this.particles.burst(pos.col, pos.row, 6, '#6a3d8f', { speed: 1.8, life: 0.5, size: 4, gravity: -1.2 });
+    SFX.monsterCry();
+  }
+
+  /** A walkable tile with a clear straight line to the player, in a ring just outside the lit
+   * area (enemies chase in straight lines, so line of sight keeps them from getting stuck). */
+  private findHordeSpawnTile(): { col: number; row: number } | null {
+    const w = this.game.canvas.clientWidth;
+    const h = this.game.canvas.clientHeight;
+    const lightTiles = this.visionRadiusPx(this.darkProgress, w, h) / (TILE_SIZE * this.camera.zoom);
+    let ring = Math.min(11, Math.max(4, lightTiles * 0.85));
+    const px = this.player.col;
+    const py = this.player.row;
+    for (let attempt = 0; attempt < 80; attempt++) {
+      if (attempt > 0 && attempt % 20 === 0) ring = Math.max(HORDE_MIN_PLAYER_DISTANCE + 0.5, ring * 0.75);
+      const angle = Math.random() * Math.PI * 2;
+      const d = ring + Math.random() * 1.5;
+      const col = Math.round(px + Math.cos(angle) * d);
+      const row = Math.round(py + Math.sin(angle) * d);
+      if (!this.map.isWalkable(col, row)) continue;
+      if (Math.hypot(col - px, row - py) < HORDE_MIN_PLAYER_DISTANCE) continue;
+      if (this.hasLineOfSight(px, py, col, row)) return { col, row };
+    }
+    return null;
+  }
+
+  private hasLineOfSight(c0: number, r0: number, c1: number, r1: number): boolean {
+    const steps = Math.ceil(Math.hypot(c1 - c0, r1 - r0) / 0.4);
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (!this.map.isWalkable(Math.round(c0 + (c1 - c0) * t), Math.round(r0 + (r1 - r0) * t))) return false;
+    }
+    return true;
+  }
+
+  /** Screen-space darkness: a pre-rendered soft light mask around the player, solid dark outside. */
+  private renderDarkness(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const ramp = Math.min(1, this.darkProgress / DARK_RAMP_PROGRESS);
+    const alpha = DARK_MAX_ALPHA * ramp * ramp * (3 - 2 * ramp);
+    if (alpha <= 0.005) return;
+    const r = this.visionRadiusPx(this.darkProgress, w, h);
+    const px = w / 2 + (this.player.col - this.camera.x) * TILE_SIZE * this.camera.zoom;
+    const py = h / 2 + (this.player.row - this.camera.y) * TILE_SIZE * this.camera.zoom;
+    const x0 = px - r;
+    const y0 = py - r;
+    const x1 = px + r;
+    const y1 = py + r;
+
+    ctx.save();
+    ctx.fillStyle = `rgba(2,1,6,${alpha})`;
+    ctx.fillRect(0, 0, w, Math.max(0, y0));
+    ctx.fillRect(0, y1, w, Math.max(0, h - y1));
+    ctx.fillRect(0, y0, Math.max(0, x0), y1 - y0);
+    ctx.fillRect(x1, y0, Math.max(0, w - x1), y1 - y0);
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(getLightMask(), x0, y0, r * 2, r * 2);
+    ctx.restore();
+  }
+
+  private renderDarkBanner(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    if (this.darkBannerTimer <= 0) return;
+    const age = DARK_BANNER_TIME - this.darkBannerTimer;
+    const alpha = Math.min(1, age / 0.5, this.darkBannerTimer / 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.fillStyle = '#000';
+    ctx.fillText('The darkness stirs...', w / 2 + 2, h * 0.28 + 2);
+    ctx.fillStyle = '#b89cff';
+    ctx.fillText('The darkness stirs...', w / 2, h * 0.28);
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.fillStyle = '#c9b8e0';
+    ctx.fillText('Reach the stairs - the closer you get, the more come for you.', w / 2, h * 0.28 + 26);
+    ctx.restore();
   }
 
   private descend() {
@@ -761,7 +996,9 @@ export class GameplayScene implements Scene {
 
     this.vfx.render(ctx, 'screen', view);
     this.renderVignette(ctx, w, h);
+    if (this.isDark) this.renderDarkness(ctx, w, h);
     this.renderHUD(ctx);
+    if (this.isDark) this.renderDarkBanner(ctx, w, h);
     this.minimap.render(ctx, w, h, {
       playerCol: this.player.col,
       playerRow: this.player.row,

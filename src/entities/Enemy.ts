@@ -207,6 +207,8 @@ export class Enemy extends Entity {
   private readonly bossSlamDamage: number;
   private readonly bossChargeDamage: number;
   private readonly bossVolleyDamage: number;
+  /** Distance at which this enemy starts chasing; Dark Descent hordes raise it so they aggro at once. */
+  detectRange = DETECT_RANGE;
 
   constructor(
     col: number,
@@ -405,7 +407,7 @@ export class Enemy extends Entity {
       return;
     }
 
-    if (dist <= DETECT_RANGE && dist > 0.01) {
+    if (dist <= this.detectRange && dist > 0.01) {
       const dirX = dx / dist;
       const dirY = dy / dist;
       const nextCol = this.col + dirX * this.speed * this.moveFactor * dt;
