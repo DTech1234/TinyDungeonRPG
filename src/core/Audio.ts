@@ -9,6 +9,18 @@ class AudioManager {
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private ambienceStarted = false;
+  /** Last play time per throttled sound (see allow()). */
+  private lastPlayed = new Map<string, number>();
+
+  /** Rate limit for sounds that fire per hit: at very high attack speed, dozens of
+   * overlapping copies add only noise and audio-thread load, so repeats closer than
+   * minGap seconds are skipped. */
+  private allow(key: string, minGap: number): boolean {
+    const now = performance.now() / 1000;
+    if (now - (this.lastPlayed.get(key) ?? -1) < minGap) return false;
+    this.lastPlayed.set(key, now);
+    return true;
+  }
 
   private ensure(): { ctx: AudioContext; master: GainNode; noise: AudioBuffer } {
     if (!this.ctx) {
@@ -71,15 +83,18 @@ class AudioManager {
   }
 
   swing() {
+    if (!this.allow('swing', 0.06)) return;
     this.noiseBurst(0.08, 3500, 0.22, 'highpass', 0.7);
   }
 
   hit(isCrit = false) {
+    if (!this.allow(isCrit ? 'crit' : 'hit', 0.05)) return;
     this.noiseBurst(isCrit ? 0.18 : 0.12, isCrit ? 900 : 500, isCrit ? 0.55 : 0.38, 'lowpass');
     this.tone(isCrit ? 180 : 120, isCrit ? 0.16 : 0.1, 'triangle', isCrit ? 0.3 : 0.16, isCrit ? 60 : 50);
   }
 
   enemyDeath() {
+    if (!this.allow('death', 0.05)) return;
     this.tone(220, 0.35, 'sawtooth', 0.2, 50);
     this.noiseBurst(0.3, 1200, 0.22, 'lowpass');
   }

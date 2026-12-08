@@ -105,6 +105,9 @@ export interface GhostOptions {
   life: number;
 }
 
+/** Active effects cap; the oldest effect is dropped first when more are spawned. */
+const MAX_EFFECTS = 160;
+
 export class VfxSystem {
   private effects: Effect[] = [];
   private delayed: { delay: number; fn: () => void }[] = [];
@@ -123,6 +126,7 @@ export class VfxSystem {
     draw: Effect['draw'],
     update?: Effect['update'],
   ) {
+    if (this.effects.length >= MAX_EFFECTS) this.effects.shift();
     this.effects.push({ layer, age: 0, life, draw, update });
   }
 

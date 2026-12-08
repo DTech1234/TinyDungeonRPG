@@ -21,6 +21,10 @@ interface BurstOptions {
 
 /** Small colored-square bursts (sparks, death poofs, pickup sparkle) - squares read as
  * pixel debris and match the flat pixel-art style better than soft circular particles. */
+/** Hard cap on live particles - new bursts are trimmed once it's reached, so a flood of
+ * hits at very high attack speed can't grow the per-frame cost without bound. */
+const MAX_PARTICLES = 600;
+
 export class ParticleSystem {
   private particles: Particle[] = [];
 
@@ -29,6 +33,7 @@ export class ParticleSystem {
     const life = opts.life ?? 0.4;
     const size = opts.size ?? 4;
     const gravity = opts.gravity ?? 3;
+    count = Math.min(count, MAX_PARTICLES - this.particles.length);
     for (let i = 0; i < count; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = speed * (0.5 + Math.random() * 0.5);
@@ -47,13 +52,16 @@ export class ParticleSystem {
   }
 
   update(dt: number) {
+    // Compacts in place (no new array each frame).
+    let alive = 0;
     for (const p of this.particles) {
       p.col += p.vx * dt;
       p.row += p.vy * dt;
       p.vy += p.gravity * dt;
       p.life -= dt;
+      if (p.life > 0) this.particles[alive++] = p;
     }
-    this.particles = this.particles.filter((p) => p.life > 0);
+    this.particles.length = alive;
   }
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {

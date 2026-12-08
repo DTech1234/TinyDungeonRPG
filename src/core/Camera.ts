@@ -1,5 +1,13 @@
 import { TILE_SIZE } from './Grid';
 
+/** Largest shake offset in CSS pixels, however many shakes overlap. */
+const SHAKE_MAX = 6;
+/** "Shake fatigue": every shake adds its magnitude here, and it drains at this rate per second.
+ * New shakes are scaled down by how much fatigue has built up, so rapid repeated hits (very
+ * high attack speed) settle into a light rumble instead of constant violent jitter. */
+const SHAKE_FATIGUE_DECAY = 12;
+const SHAKE_FATIGUE_SOFTNESS = 6;
+
 export class Camera {
   x = 0;
   y = 0;
@@ -9,6 +17,7 @@ export class Camera {
   private shakeMag = 0;
   private shakeOffsetX = 0;
   private shakeOffsetY = 0;
+  private shakeFatigue = 0;
 
   constructor(private canvas: HTMLCanvasElement) {}
 
@@ -19,11 +28,14 @@ export class Camera {
 
   /** Impact feedback - call on hits, crits, taking damage. Call updateShake(dt) once per frame. */
   shake(magnitude: number, duration: number) {
-    this.shakeMag = Math.max(this.shakeMag, magnitude);
+    const damped = Math.min(SHAKE_MAX, magnitude / (1 + this.shakeFatigue / SHAKE_FATIGUE_SOFTNESS));
+    this.shakeFatigue += magnitude;
+    this.shakeMag = Math.max(this.shakeMag, damped);
     this.shakeTime = Math.max(this.shakeTime, duration);
   }
 
   updateShake(dt: number) {
+    this.shakeFatigue = Math.max(0, this.shakeFatigue - SHAKE_FATIGUE_DECAY * dt);
     if (this.shakeTime > 0) {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
       this.shakeOffsetX = (Math.random() * 2 - 1) * this.shakeMag;

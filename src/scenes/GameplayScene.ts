@@ -111,6 +111,14 @@ interface TorchLight {
   peakAlpha: number;
 }
 
+// Hit-stop governor: each hit asks for a tiny gameplay freeze for impact. At high attack
+// speed those freezes stacked until the whole game ran in slow motion, so a freeze can
+// only start once HITSTOP_MIN_GAP seconds of real time have passed since the last one,
+// and never lasts longer than HITSTOP_MAX. Worst case: ~0.08s frozen per ~0.43s.
+const HITSTOP_MAX = 0.08;
+const HITSTOP_MIN_GAP = 0.35;
+// Floating text cap - at very high attack speed, the oldest numbers are dropped first.
+const MAX_DAMAGE_NUMBERS = 50;
 const TORCH_COLOR = '255, 224, 130'; // same warm palette as the player's attack-flash effect
 const TORCH_BREATHE_PERIOD = 1.1; // seconds, per the spec's "slow breathing" brief
 const TORCH_JITTER_INTERVAL = 0.08; // seconds between jitter re-rolls, per the spec
@@ -158,6 +166,8 @@ export class GameplayScene implements Scene {
   private projectiles: Projectile[] = [];
   private enemyProjectiles: EnemyProjectile[] = [];
   private hitStopTimer = 0;
+  /** Real seconds left before another hit-stop may start (see HITSTOP_MIN_GAP). */
+  private hitStopGap = 0;
   private minimap: Minimap;
   private readonly modifier: FloorModifier;
 
@@ -327,6 +337,7 @@ export class GameplayScene implements Scene {
     }
 
     this.camera.updateShake(dt);
+    if (this.hitStopGap > 0 && this.hitStopTimer <= 0) this.hitStopGap = Math.max(0, this.hitStopGap - dt);
     if (this.hitStopTimer > 0) {
       this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
       return;
@@ -352,7 +363,7 @@ export class GameplayScene implements Scene {
         size: isCrit ? 4 : 3,
       });
       this.camera.shake(isCrit ? 5 : 2, isCrit ? 0.14 : 0.08);
-      this.hitStopTimer = isCrit ? 0.06 : 0.03;
+      this.requestHitStop(isCrit ? 0.06 : 0.03);
     };
 
     // Shared by every regular enemy's melee hit below and by the boss's own attacks (Ground
@@ -541,13 +552,16 @@ export class GameplayScene implements Scene {
 
     for (const dn of this.damageNumbers) dn.update(dt);
     this.damageNumbers = this.damageNumbers.filter((dn) => !dn.isDone);
+    if (this.damageNumbers.length > MAX_DAMAGE_NUMBERS) {
+      this.damageNumbers.splice(0, this.damageNumbers.length - MAX_DAMAGE_NUMBERS);
+    }
 
     for (const banner of this.levelUpBanners) banner.update(dt);
     this.levelUpBanners = this.levelUpBanners.filter((b) => !b.isDone);
 
     this.particles.update(dt);
     this.vfx.update(dt);
-    this.hitStopTimer = Math.max(this.hitStopTimer, this.vfx.takeHitStop());
+    this.requestHitStop(this.vfx.takeHitStop());
 
     this.camera.follow(this.player.col, this.player.row);
     this.minimap.update(dt, this.player.col, this.player.row);
@@ -670,6 +684,13 @@ export class GameplayScene implements Scene {
       const armorValue = Math.round(ARMOR_SLOT_BASE_VALUE[slot] * depthMult * rarityMult);
       this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
     }
+  }
+
+  /** Starts a hit-stop freeze unless one ran too recently (see HITSTOP_MIN_GAP). */
+  private requestHitStop(seconds: number) {
+    if (seconds <= 0 || this.hitStopGap > 0 || this.hitStopTimer > 0) return;
+    this.hitStopTimer = Math.min(seconds, HITSTOP_MAX);
+    this.hitStopGap = HITSTOP_MIN_GAP;
   }
 
   render(ctx: CanvasRenderingContext2D) {
