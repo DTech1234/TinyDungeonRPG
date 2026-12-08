@@ -6,13 +6,42 @@ import { drawSkillBadge } from '../core/Hud';
 import { skillIcon } from '../core/Icons';
 import type { AbilitySlot } from '../core/InputManager';
 import { MAX_ABILITY_RANK } from '../entities/Classes';
+import { SFX } from '../core/Audio';
 
 const SLOTS: AbilitySlot[] = ['Q', 'W', 'E', 'R'];
 
 export class AbilityScene implements Scene {
   private selected = 0;
 
-  constructor(private game: Game, private previous: GameplayScene) {}
+  constructor(private game: Game, private previous: GameplayScene) {
+    // Drop clicks queued during gameplay so they can't spend a point the moment this opens.
+    game.input.consumeUiClicks();
+  }
+
+  /** Screen rect of each ability card - shared by click hit-testing and drawing. */
+  private layout() {
+    const w = this.game.canvas.clientWidth;
+    const h = this.game.canvas.clientHeight;
+    const panelW = Math.min(680, w - 40);
+    const panelH = Math.min(420, h - 40);
+    const panelX = (w - panelW) / 2;
+    const panelY = (h - panelH) / 2;
+    const colW = panelW / 4;
+    const cards = SLOTS.map((_, i) => ({ x: panelX + i * colW + 16, y: panelY + 58, w: colW - 32, h: 280 }));
+    return { w, h, panelW, panelH, panelX, panelY, colW, cards };
+  }
+
+  private cardAt(x: number, y: number): number {
+    return this.layout().cards.findIndex((c) => x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h);
+  }
+
+  private upgrade(i: number) {
+    const player = this.previous.player;
+    const slot = SLOTS[i];
+    if (!player.canLevelAbility(slot)) return;
+    player.levelAbility(slot);
+    SFX.pickup();
+  }
 
   update() {
     const input = this.game.input;
@@ -20,15 +49,24 @@ export class AbilityScene implements Scene {
       this.game.scenes.change(this.previous);
       return;
     }
+    // Mouse/touch: hovering a card selects it, clicking/tapping it spends a point.
+    if (input.pointer && input.pointerIsMouse) {
+      const hover = this.cardAt(input.pointer.x, input.pointer.y);
+      if (hover >= 0) this.selected = hover;
+    }
+    for (const click of input.consumeUiClicks()) {
+      const i = this.cardAt(click.x, click.y);
+      if (i < 0) continue;
+      this.selected = i;
+      this.upgrade(i);
+    }
     if (input.wasJustPressed('ArrowLeft')) {
       this.selected = (this.selected - 1 + SLOTS.length) % SLOTS.length;
     }
     if (input.wasJustPressed('ArrowRight')) {
       this.selected = (this.selected + 1) % SLOTS.length;
     }
-    if (input.wasConfirmPressed()) {
-      this.previous.player.levelAbility(SLOTS[this.selected]);
-    }
+    if (input.wasConfirmPressed()) this.upgrade(this.selected);
   }
 
   render(ctx: CanvasRenderingContext2D) {
@@ -114,13 +152,20 @@ export class AbilityScene implements Scene {
       ctx.font = '10px system-ui, sans-serif';
       ctx.fillStyle = '#766a88';
       ctx.fillText(`Cooldown ${def.cooldown}s`, colX + colW / 2, pipY + 46);
+
+      if (player.canLevelAbility(slot)) {
+        const pulse = 0.6 + 0.4 * Math.sin(performance.now() / 250);
+        ctx.font = 'bold 12px system-ui, sans-serif';
+        ctx.fillStyle = `rgba(255,224,130,${pulse})`;
+        ctx.fillText(locked ? 'Click to unlock' : 'Click to upgrade', colX + colW / 2, pipY + 68);
+      }
     });
 
     ctx.font = '12px system-ui, sans-serif';
     ctx.fillStyle = '#8a7a9a';
     ctx.textAlign = 'center';
     ctx.fillText(
-      'Left/Right: select - Space/Enter: spend point - B/Esc: close',
+      'Click an ability to spend a point - B/Esc: close',
       panelX + panelW / 2,
       panelY + panelH - 16,
     );

@@ -375,6 +375,10 @@ export class GameplayScene implements Scene {
       this.camera.shake(6, 0.15);
     };
 
+    const pointer = this.game.input.pointer;
+    this.player.aimPoint =
+      pointer && this.game.input.pointerIsMouse ? this.camera.screenToWorld(pointer.x, pointer.y) : null;
+
     this.player.update(dt, this.game.input, this.map, this.livingEnemies, onPlayerHit, (dirX, dirY, opts) => {
       this.projectiles.push(new Projectile(this.player.col, this.player.row, dirX, dirY, opts));
     });

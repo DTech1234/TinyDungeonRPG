@@ -133,6 +133,9 @@ export class Player extends Entity {
   xp = 0;
   xpToNext = BASE_XP_TO_LEVEL;
   facing = { x: 0, y: 1 };
+  /** World position under the mouse cursor, set by the scene each frame (null on touch or
+   * when the cursor is off the canvas). Aimed abilities (Paladin Charge) head toward it. */
+  aimPoint: { col: number; row: number } | null = null;
 
   readonly classDef: ClassDef;
 
@@ -768,7 +771,19 @@ export class Player extends Entity {
         const fromRow = this.row;
         if (vfxId === 'charge') SFX.whoosh();
         else SFX.dash();
-        this.performDash(map, distance);
+        // Charge goes toward the cursor and stops on it if it's closer than the max range;
+        // without a mouse (touch) it keeps the old behaviour - full range along facing.
+        let dashDistance = distance;
+        if (vfxId === 'charge' && this.aimPoint) {
+          const ax = this.aimPoint.col - this.col;
+          const ay = this.aimPoint.row - this.row;
+          const aimDist = Math.hypot(ax, ay);
+          if (aimDist > 0.3) {
+            this.facing = { x: ax / aimDist, y: ay / aimDist };
+            dashDistance = Math.min(distance, Math.max(aimDist, 1));
+          }
+        }
+        this.performDash(map, dashDistance);
         this.invulnerableTimer = effect.invulnTime;
         if (vfxId === 'charge') this.chargeVfx(fromCol, fromRow);
         else this.abilityRingTimer = 0.25;
