@@ -4,3 +4,5 @@ dev-dist
 .vite
 *.local
 .DS_Store
+scripts/render3d/_tmp*
+scripts/render3d/meshes/

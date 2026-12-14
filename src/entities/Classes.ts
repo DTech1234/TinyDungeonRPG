@@ -1,4 +1,4 @@
-import { Sprites } from '../core/Sprites';
+import { weaponIcon } from '../core/Icons';
 
 export type ClassId = 'paladin' | 'mage' | 'archer';
 export type AbilitySlot = 'Q' | 'W' | 'E' | 'R';
@@ -62,7 +62,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   paladin: {
     id: 'paladin',
     name: 'Paladin',
-    weaponIcon: Sprites.swordIron,
+    weaponIcon: weaponIcon('paladin', 1),
     baseHealthMult: 1.25,
     baseDamageMult: 1,
     abilities: [
@@ -176,7 +176,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   mage: {
     id: 'mage',
     name: 'Mage',
-    weaponIcon: Sprites.staff,
+    weaponIcon: weaponIcon('mage', 0),
     baseHealthMult: 0.8,
     baseDamageMult: 1.15,
     abilities: [
@@ -213,7 +213,7 @@ export const CLASSES: Record<ClassId, ClassDef> = {
   archer: {
     id: 'archer',
     name: 'Archer',
-    weaponIcon: Sprites.bow,
+    weaponIcon: weaponIcon('archer', 0),
     baseHealthMult: 1,
     baseDamageMult: 1.1,
     abilities: [

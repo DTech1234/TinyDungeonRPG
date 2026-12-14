@@ -1,4 +1,4 @@
-import { TILE_SIZE } from './Grid';
+import { ISO_HALF_H, ISO_HALF_W } from './Grid';
 
 /** Largest shake offset in CSS pixels, however many shakes overlap. */
 const SHAKE_MAX = 6;
@@ -61,11 +61,21 @@ export class Camera {
     ctx.restore();
   }
 
-  /** World grid position relative to the camera center, in screen pixels. */
+  /** World grid position relative to the camera center, in 2:1 isometric screen pixels. */
   worldToScreen(col: number, row: number): { x: number; y: number } {
+    const dc = col - this.x;
+    const dr = row - this.y;
     return {
-      x: (col - this.x) * TILE_SIZE,
-      y: (row - this.y) * TILE_SIZE,
+      x: (dc - dr) * ISO_HALF_W,
+      y: (dc + dr) * ISO_HALF_H,
+    };
+  }
+
+  /** Projects a world-space direction vector (dCol, dRow) into screen-space pixels (2:1 iso). */
+  worldDirToScreen(dCol: number, dRow: number): { x: number; y: number } {
+    return {
+      x: (dCol - dRow) * ISO_HALF_W,
+      y: (dCol + dRow) * ISO_HALF_H,
     };
   }
 
@@ -73,11 +83,13 @@ export class Camera {
    * reported by a pointer event relative to the canvas's bounding rect, into world tile
    * coordinates. Used for click-to-move/attack targeting. */
   screenToWorld(x: number, y: number): { col: number; row: number } {
-    const localX = x - this.canvas.clientWidth / 2 - this.shakeOffsetX;
-    const localY = y - this.canvas.clientHeight / 2 - this.shakeOffsetY;
+    const localX = (x - this.canvas.clientWidth / 2 - this.shakeOffsetX) / this.zoom;
+    const localY = (y - this.canvas.clientHeight / 2 - this.shakeOffsetY) / this.zoom;
+    const a = localX / ISO_HALF_W;
+    const b = localY / ISO_HALF_H;
     return {
-      col: localX / this.zoom / TILE_SIZE + this.x,
-      row: localY / this.zoom / TILE_SIZE + this.y,
+      col: this.x + (a + b) * 0.5,
+      row: this.y + (b - a) * 0.5,
     };
   }
 }

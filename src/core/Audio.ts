@@ -4,6 +4,7 @@
  * no external asset sourcing/licensing. Must be unlocked from a real user gesture
  * (browsers block audio autoplay) - call unlock() from a keydown/pointerdown handler.
  */
+import type { BiomeId } from '../world/Biomes';
 import growl1Url from '../assets/audio/sfx/monsters/growl_1.mp3';
 import growl2Url from '../assets/audio/sfx/monsters/growl_2.mp3';
 import snarlUrl from '../assets/audio/sfx/monsters/snarl.mp3';
@@ -49,9 +50,14 @@ class AudioManager {
   unlocked = false;
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private ambienceStarted = false;
   /** Last play time per throttled sound (see allow()). */
   private lastPlayed = new Map<string, number>();
+  private volumeListeners = new Set<() => void>();
+
+  /** Registers a listener invoked whenever SFX volume changes (used by Ambience). */
+  onVolumeChange(fn: () => void) {
+    this.volumeListeners.add(fn);
+  }
 
   /** Rate limit for sounds that fire per hit: at very high attack speed, dozens of
    * overlapping copies add only noise and audio-thread load, so repeats closer than
@@ -86,7 +92,6 @@ class AudioManager {
     const { ctx } = this.ensure();
     if (ctx.state === 'suspended') ctx.resume();
     this.unlocked = true;
-    this.startAmbience();
   }
 
   /** The shared AudioContext (created on first use; only call after a user gesture). */
@@ -94,10 +99,15 @@ class AudioManager {
     return this.ensure().ctx;
   }
 
+  get sharedNoise(): AudioBuffer {
+    return this.ensure().noise;
+  }
+
   setSfxVolume(v: number) {
     audioSettings.sfx = Math.min(1, Math.max(0, v));
     if (this.master) this.master.gain.value = sfxMasterGain();
     saveAudioSettings();
+    for (const fn of this.volumeListeners) fn();
   }
 
   private noiseBurst(duration: number, filterFreq: number, gainPeak: number, filterType: BiquadFilterType = 'lowpass', q = 1) {
@@ -297,33 +307,57 @@ class AudioManager {
     if (this.hordeBuffer) this.playBuffer(this.hordeBuffer, 1, 1);
   }
 
-  /** Quiet, ever-present low drone so the dungeon doesn't feel like dead silence. */
-  private startAmbience() {
-    if (this.ambienceStarted) return;
-    this.ambienceStarted = true;
-    const { ctx, master } = this.ensure();
-
-    const droneGain = ctx.createGain();
-    // Kept as a subtle bed under the music (~28% of its original 0.05 / 0.03 levels).
-    droneGain.gain.value = 0.014;
-    droneGain.connect(master);
-
-    for (const freq of [55, 58.5]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      osc.connect(droneGain);
-      osc.start();
+  /** Subtle biome-matched footstep tap (dry, quiet, rate-limited). */
+  footstep(biome: BiomeId, heavy = false) {
+    if (!this.allow(heavy ? 'stepHeavy' : 'step', heavy ? 0.22 : 0.17)) return;
+    const j = 0.9 + Math.random() * 0.2;
+    const scale = heavy ? 1.3 : 1;
+    if (biome === 'plains') {
+      this.noiseBurst(0.04, 1500 * j, 0.055 * scale, 'bandpass', 1.2);
+    } else if (biome === 'forest') {
+      this.noiseBurst(0.045, 1200 * j, 0.06 * scale, 'bandpass', 1.4);
+    } else if (biome === 'cave') {
+      this.noiseBurst(0.035, 950 * j, 0.06 * scale, 'lowpass', 1.0);
+      this.tone(110 * j, 0.04, 'triangle', 0.04 * scale, 65);
+    } else {
+      this.noiseBurst(0.03, 1300 * j, 0.065 * scale, 'bandpass', 1.6);
+      this.tone(130 * j, 0.035, 'triangle', 0.045 * scale, 75);
     }
-
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.08;
-    const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 0.0085;
-    lfo.connect(lfoGain);
-    lfoGain.connect(droneGain.gain);
-    lfo.start();
   }
+
+  /** Soft crisp menu click. */
+  uiClick() {
+    if (!this.allow('uiClick', 0.05)) return;
+    this.tone(620, 0.045, 'triangle', 0.1, 780);
+  }
+
+  /** Gentle dry healing fountain chime. */
+  fountainHeal() {
+    if (!this.allow('fountainHeal', 0.25)) return;
+    this.tone(587, 0.2, 'sine', 0.14);
+    setTimeout(() => this.tone(880, 0.26, 'sine', 0.12), 75);
+  }
+
+  /** Quick dry metallic click when a nearby spike trap snaps up. */
+  trapSnap() {
+    if (!this.allow('trapSnap', 0.22)) return;
+    this.noiseBurst(0.05, 2800, 0.14, 'highpass', 1.1);
+    this.tone(920, 0.05, 'triangle', 0.08, 420);
+  }
+
+  /** Crisp low shield-bash impact at the end of Charge. */
+  shieldSlam() {
+    this.noiseBurst(0.14, 700, 0.36, 'lowpass');
+    this.tone(125, 0.14, 'triangle', 0.26, 48);
+  }
+
+  /** Crisp burst when Shield Wall ends or detonates. */
+  shieldShatter(burst = false) {
+    this.noiseBurst(burst ? 0.18 : 0.1, burst ? 2400 : 3000, burst ? 0.28 : 0.14, 'highpass', 0.8);
+    if (burst) this.tone(160, 0.18, 'triangle', 0.24, 55);
+  }
+
+  /** Quiet ambience is handled by Ambience.ts (replaces the old static 55 Hz drone). */
 }
 
 export const SFX = new AudioManager();

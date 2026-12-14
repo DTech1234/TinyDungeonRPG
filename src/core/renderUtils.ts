@@ -50,6 +50,39 @@ export function drawHealthBar(
   ctx.fillRect(x - width / 2, y, width * clamped, height);
 }
 
+const tintedSilhouetteCache = new WeakMap<HTMLImageElement | HTMLCanvasElement, Map<string, HTMLCanvasElement>>();
+
+/**
+ * Returns a cached solid-color silhouette matching the exact alpha mask of `img`.
+ * Safe to draw directly over the live canvas (zero rectangular box bleed!).
+ */
+export function getTintedSilhouette(
+  img: HTMLImageElement | HTMLCanvasElement,
+  color: string,
+): HTMLCanvasElement | null {
+  const srcW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  const srcH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+  if ((img instanceof HTMLImageElement && !img.complete) || srcW === 0 || srcH === 0) return null;
+  let byColor = tintedSilhouetteCache.get(img);
+  if (!byColor) {
+    byColor = new Map();
+    tintedSilhouetteCache.set(img, byColor);
+  }
+  let canvas = byColor.get(color);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = srcW;
+    canvas.height = srcH;
+    const c = canvas.getContext('2d')!;
+    c.drawImage(img, 0, 0);
+    c.globalCompositeOperation = 'source-atop';
+    c.fillStyle = color;
+    c.fillRect(0, 0, srcW, srcH);
+    byColor.set(color, canvas);
+  }
+  return canvas;
+}
+
 /** Splits text into lines no wider than maxWidth (using the context's current font). */
 export function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const lines: string[] = [];

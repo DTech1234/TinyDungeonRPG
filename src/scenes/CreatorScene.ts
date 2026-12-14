@@ -4,6 +4,7 @@ import { GameplayScene } from './GameplayScene';
 import { MenuScene } from './MenuScene';
 import { drawPanel, drawPanelTitle } from '../core/UiPanel';
 import { Music } from '../core/Music';
+import { Ambience } from '../core/Ambience';
 import { CLASSES, type ClassId } from '../entities/Classes';
 import { HERO_BODIES, HAIR_PRESETS, CLOTHING_PRESETS, type HeroBody, type Ramp } from '../core/HeroPalettes';
 import {
@@ -15,15 +16,26 @@ import {
   type Appearance,
   type HeroGear,
 } from '../core/HeroRenderer';
+import {
+  drawPaladinGearLayer,
+  IsoPaladin,
+  IsoPaladinAtlas,
+  IsoPaladinGearLayers,
+  IsoUi,
+} from '../core/IsoSprites';
+import { getGearedPaladinSheet, type IsoPaladinLook } from '../core/IsoPaladinGear';
 
 const FONT = 'system-ui, sans-serif';
 
-/** Preview-only gear tiers (variant indices match the bag icons: chest_N / helmet_N / boots_N, 0-based). */
-const GEAR_TIERS: { label: string; gear: HeroGear }[] = [
-  { label: 'None', gear: {} },
-  { label: 'Leather', gear: { chest: 1, helmet: 0, boots: 0 } },
-  { label: 'Iron', gear: { chest: 3, helmet: 2, boots: 1 } },
-  { label: 'Gold', gear: { chest: 5, helmet: 5, boots: 3 } },
+/** Preview-only gear tiers matching all 6 painted armor sets + 7 3D Holdout weapons. */
+const GEAR_TIERS: { label: string; gear: HeroGear; look: IsoPaladinLook; wepIdx: number }[] = [
+  { label: 'Starter (Bare)', gear: {}, look: {}, wepIdx: 0 },
+  { label: 'Traveler Leather', gear: { chest: 0, helmet: 0, boots: 0 }, look: { chest: 0, helmet: 0, gloves: 0, boots: 0 }, wepIdx: 1 },
+  { label: 'Militia Iron', gear: { chest: 1, helmet: 1, boots: 1 }, look: { chest: 1, helmet: 1, gloves: 1, boots: 1 }, wepIdx: 2 },
+  { label: 'Sylvan Warden', gear: { chest: 2, helmet: 2, boots: 2 }, look: { chest: 2, helmet: 2, gloves: 2, boots: 2 }, wepIdx: 3 },
+  { label: 'Royal Cobalt', gear: { chest: 3, helmet: 3, boots: 3 }, look: { chest: 3, helmet: 3, gloves: 3, boots: 3 }, wepIdx: 4 },
+  { label: 'Crimson Vanguard', gear: { chest: 4, helmet: 4, boots: 4 }, look: { chest: 4, helmet: 4, gloves: 4, boots: 4 }, wepIdx: 5 },
+  { label: 'Sunforged', gear: { chest: 5, helmet: 5, boots: 5 }, look: { chest: 5, helmet: 5, gloves: 5, boots: 5 }, wepIdx: 6 },
 ];
 
 /** Choices live for the session only (no persistence), one look per class. */
@@ -56,6 +68,8 @@ export class CreatorScene implements Scene {
   private appearance: Appearance;
   private selectedRow = 0;
   private gearTier = 0;
+  /** 8-direction turntable row for the 3D Paladin preview (7 = heroic SE 3/4 stance). */
+  private previewDir = 7;
   private readonly rows: Row[];
 
   constructor(private game: Game, private classId: ClassId) {
@@ -106,6 +120,7 @@ export class CreatorScene implements Scene {
 
   enter() {
     document.body.classList.remove('scene-gameplay');
+    Ambience.stop(0.5);
     Music.play('menu');
   }
 
@@ -198,6 +213,10 @@ export class CreatorScene implements Scene {
         this.randomize();
         continue;
       }
+      if (this.classId === 'paladin' && inside(lay.preview, click.x, click.y)) {
+        this.previewDir = (this.previewDir + 1) % 8;
+        continue;
+      }
       lay.rows.forEach((r, i) => {
         if (inside(r.left, click.x, click.y)) {
           this.selectedRow = i;
@@ -218,40 +237,104 @@ export class CreatorScene implements Scene {
     const lay = this.layout(w, h);
     const ptr = this.game.input.pointerIsMouse ? this.game.input.pointer : null;
 
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#231a38');
-    grad.addColorStop(1, '#0d0a14');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    const keyArt = IsoUi.menuKeyArt;
+    if (keyArt.complete && keyArt.naturalWidth > 0) {
+      const sc = Math.max(w / keyArt.naturalWidth, h / keyArt.naturalHeight);
+      const dw = keyArt.naturalWidth * sc;
+      const dh = keyArt.naturalHeight * sc;
+      ctx.drawImage(keyArt, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      ctx.fillStyle = 'rgba(10,12,24,0.68)';
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#1c2440');
+      grad.addColorStop(1, '#0d0a14');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     const { panel, preview } = lay;
     drawPanel(ctx, panel.x, panel.y, panel.w, panel.h);
     drawPanelTitle(ctx, `Create your ${CLASSES[this.classId].name}`, panel.x + 20, panel.y + 34);
     ctx.textBaseline = 'alphabetic';
 
-    // --- Animated preview: 2s idle, 2s run, repeating
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.fillRect(preview.x, preview.y, preview.w, preview.h);
-    const t = performance.now() / 1000;
-    const running = Math.floor(t / 2) % 2 === 1;
-    const frame = heroFrame(getHeroFrames(this.appearance, GEAR_TIERS[this.gearTier].gear), running ? 'run' : 'idle', t);
-    const scale = Math.max(1, Math.min(10, Math.floor(Math.min(preview.w - 16, preview.h - 40) / frame.height)));
-    const fw = frame.width * scale;
-    const fh = frame.height * scale;
-    const cx = preview.x + preview.w / 2;
-    const feetY = preview.y + preview.h / 2 + fh / 2 - 8;
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(cx, feetY + 2, fw * 0.55, scale * 2.2, 0, 0, Math.PI * 2);
-    ctx.fill();
+    // --- Animated 8-dir 3D preview: 2.2s idle, 2.2s run, repeating; click hero to rotate 360 deg
     ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(frame, Math.round(cx - fw / 2), Math.round(feetY - fh), fw, fh);
+    ctx.beginPath();
+    ctx.roundRect(preview.x, preview.y, preview.w, preview.h, 8);
+    ctx.fillStyle = 'rgba(10,12,22,0.52)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(201,168,76,0.32)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.restore();
+
+    const t = performance.now() / 1000;
+    const running = Math.floor(t / 2.2) % 2 === 1;
+    const cx = preview.x + preview.w / 2;
+    if (this.classId === 'paladin') {
+      const tier = GEAR_TIERS[this.gearTier];
+      const clipId = running ? 'run' : 'idle';
+      const sheet = running ? IsoPaladinAtlas.run : IsoPaladinAtlas.idle;
+      const size = Math.min(preview.w - 18, preview.h - 42);
+      const feetY = preview.y + preview.h / 2 + size * 0.44;
+
+      // Subtle sunlit pedestal & shadow
+      ctx.fillStyle = 'rgba(255,214,112,0.12)';
+      ctx.beginPath();
+      ctx.ellipse(cx, feetY + 2, size * 0.34, size * 0.13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      ctx.beginPath();
+      ctx.ellipse(cx, feetY + 2, size * 0.24, size * 0.09, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (sheet.image.complete && sheet.image.naturalWidth > 0) {
+        const frame = Math.floor(t * (running ? 14 : 8)) % sheet.frames;
+        const geared = getGearedPaladinSheet(sheet.image, tier.look, sheet.frameW, sheet.frameH, sheet.mask);
+        const sx = frame * sheet.frameW;
+        const sy = this.previewDir * sheet.frameH;
+        const dx = Math.round(cx - size / 2);
+        const dy = Math.round(feetY - size + 16);
+        ctx.drawImage(geared, sx, sy, sheet.frameW, sheet.frameH, dx, dy, size, size);
+        drawPaladinGearLayer(ctx, IsoPaladinGearLayers.weapons[tier.wepIdx], clipId, this.previewDir, frame, dx, dy, size, size);
+        if (tier.look.helmet !== undefined) {
+          drawPaladinGearLayer(ctx, IsoPaladinGearLayers.helmets[tier.look.helmet], clipId, this.previewDir, frame, dx, dy, size, size);
+        }
+      } else {
+        const list = running ? IsoPaladin.run : IsoPaladin.idle;
+        const palFrame = list[Math.floor(t / (running ? 0.11 : 0.18)) % list.length];
+        if (palFrame.complete && palFrame.naturalWidth > 0) {
+          ctx.drawImage(palFrame, Math.round(cx - size / 2), Math.round(feetY - size), size, size);
+        }
+      }
+    } else {
+      const frame = heroFrame(getHeroFrames(this.appearance, GEAR_TIERS[this.gearTier].gear), running ? 'run' : 'idle', t);
+      const scale = Math.max(1, Math.min(10, Math.floor(Math.min(preview.w - 16, preview.h - 40) / frame.height)));
+      const fw = frame.width * scale;
+      const fh = frame.height * scale;
+      const feetY = preview.y + preview.h / 2 + fh / 2 - 8;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(cx, feetY + 2, fw * 0.55, scale * 2.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(frame, Math.round(cx - fw / 2), Math.round(feetY - fh), fw, fh);
+      ctx.restore();
+    }
     ctx.font = `12px ${FONT}`;
-    ctx.fillStyle = '#8a7a9a';
+    ctx.fillStyle = '#b4a8c8';
     ctx.textAlign = 'center';
-    ctx.fillText(running ? 'Running' : 'Idle', cx, preview.y + preview.h - 10);
+    ctx.fillText(
+      this.classId === 'paladin'
+        ? `${running ? 'Running' : 'Idle'} • Click hero to rotate`
+        : running
+          ? 'Running'
+          : 'Idle',
+      cx,
+      preview.y + preview.h - 10,
+    );
 
     // --- Rows
     lay.rows.forEach((r, i) => {

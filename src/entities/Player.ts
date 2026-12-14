@@ -4,7 +4,7 @@ import type { Enemy } from './Enemy';
 import type { InputManager } from '../core/InputManager';
 import type { AbilitySlot } from '../core/InputManager';
 import type { Camera } from '../core/Camera';
-import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
+import { drawHealthBar, drawTelegraphRing, getTintedSilhouette } from '../core/renderUtils';
 import { SFX } from '../core/Audio';
 import type { Affix, AffixStat, MythicEffectId, ItemSnapshot } from '../world/Loot';
 import {
@@ -29,8 +29,18 @@ import { CLASSES, MAX_ABILITY_RANK, type ClassId, type ClassDef, type AbilityDef
 import { SKILL_TREES, SKILL_NODE_MIN_RANK, type SkillNodeId } from './SkillNodes';
 import { zoneContains, distToSegment, renderZone, type GroundZone } from './GroundZone';
 import { getHeroFrames, heroFrame, heroGearFromEquipment, defaultAppearance, type Appearance, type HeroFrameSet } from '../core/HeroRenderer';
-import { itemIcon, skillIcon } from '../core/Icons';
-import { TILE_SIZE } from '../core/Grid';
+import { itemIcon, itemIconVariant, skillIcon } from '../core/Icons';
+import { ISO_HALF_H, ISO_HALF_W, TILE_SIZE } from '../core/Grid';
+import {
+  drawPaladinGearLayer,
+  IsoPaladin,
+  IsoPaladinAtlas,
+  IsoPaladinGearLayers,
+  type IsoDirSheet,
+  type PaladinClipId,
+} from '../core/IsoSprites';
+import { getGearedPaladinFrame, getGearedPaladinSheet, type IsoPaladinLook } from '../core/IsoPaladinGear';
+import { buildItemName, weaponThemeFor, type WeaponVisualTheme } from './ItemCatalog';
 import {
   HERO_BODY_DY,
   DOME_RIPPLE_LIFE,
@@ -153,7 +163,7 @@ export class Player extends Entity {
   readonly classDef: ClassDef;
 
   inventory: InventoryItem[] = [
-    { id: 'starter-dagger', tier: 'dagger', name: 'Dagger', bonusDamage: 0, affixes: [], rarity: 'common', depth: 1, crafts: 0 },
+    { id: 'starter-dagger', tier: 'dagger', name: "Squire's Shortsword", bonusDamage: 0, affixes: [], rarity: 'common', depth: 1, crafts: 0, iconSeed: 0 },
   ];
   equippedItemId = 'starter-dagger';
 
@@ -242,8 +252,18 @@ export class Player extends Entity {
 
   private knockbackX = 0;
   private knockbackY = 0;
+  private facingLeft = false;
+  /** 8-direction index matching IsoPaladinAtlas rows: 0:S, 1:SW, 2:W, 3:NW, 4:N, 5:NE, 6:E, 7:SE. */
+  private dirIndex8 = 7;
   private hurtFlashTimer = 0;
   private walkTimer = 0;
+  private walkDistance = 0;
+  private lastStridePhase = 0;
+  private smoothLeanX = 0;
+  private stopSquashTimer = 0;
+  private wasMoving = false;
+  /** Biome-matched footstep FX/SFX hook wired by GameplayScene. */
+  onFootstep: ((col: number, row: number, moveX: number, moveY: number, heavy: boolean) => void) | null = null;
   /** Always advancing (unlike walkTimer, which freezes while idle) so idle animations keep
    * playing their breathe-loop even while the player stands still. */
   private animTimer = 0;
@@ -308,6 +328,47 @@ export class Player extends Entity {
 
   get equippedItem(): InventoryItem {
     return this.inventory.find((i) => i.id === this.equippedItemId) ?? this.inventory[0];
+  }
+
+  /** Visual gear signature used to recolor the 128x128 Paladin sprite live as items are equipped. */
+  get isoPaladinLook(): IsoPaladinLook {
+    const classId = this.classDef.id;
+    const eq = this.equipment;
+    const wep = this.equippedItem;
+    const wepVariant =
+      wep.id === 'starter-dagger' && wep.rarity === 'common'
+        ? undefined
+        : itemIconVariant(wep, classId);
+    return {
+      helmet: eq.helmet ? itemIconVariant(eq.helmet, classId) : undefined,
+      chest: eq.chest ? itemIconVariant(eq.chest, classId) : undefined,
+      gloves: eq.gloves ? itemIconVariant(eq.gloves, classId) : undefined,
+      boots: eq.boots ? itemIconVariant(eq.boots, classId) : undefined,
+      weapon: wepVariant,
+      weaponRarity: wep.rarity,
+    };
+  }
+
+  /** Index (0..6) of the Paladin's modular 3D Holdout weapon mesh layer. */
+  get paladinWeaponLayerIndex(): number {
+    const wep = this.equippedItem;
+    const raw = wep.id === 'starter-dagger' && wep.rarity === 'common' ? 0 : itemIconVariant(wep, this.classDef.id);
+    return Math.max(0, Math.min(IsoPaladinGearLayers.weapons.length - 1, raw));
+  }
+
+  /** Index (0..5) of the Paladin's modular 3D Holdout helmet mesh layer, or undefined when bare-headed. */
+  get paladinHelmetLayerIndex(): number | undefined {
+    const helm = this.equipment.helmet;
+    if (!helm) return undefined;
+    const raw = itemIconVariant(helm, this.classDef.id);
+    return Math.max(0, Math.min(IsoPaladinGearLayers.helmets.length - 1, raw));
+  }
+
+  /** Weapon visual theme (blade tint, slash VFX color, optional enchant glow) for the currently held weapon. */
+  get equippedWeaponTheme(): WeaponVisualTheme {
+    const wep = this.equippedItem;
+    const idx = wep.id === 'starter-dagger' && wep.rarity === 'common' ? 0 : itemIconVariant(wep, this.classDef.id);
+    return weaponThemeFor(this.classDef.id, idx);
   }
 
   get weaponTier(): WeaponTier {
@@ -568,9 +629,15 @@ export class Player extends Entity {
 
     if (this.attackTarget && !this.attackTarget.isAlive) this.attackTarget = null;
 
-    let move = input.getMoveVector();
-    const manualMove = move.x !== 0 || move.y !== 0;
+    const rawMove = input.getMoveVector();
+    let move = { x: 0, y: 0 };
+    const manualMove = rawMove.x !== 0 || rawMove.y !== 0;
     if (manualMove) {
+      // Rotate screen-space WASD/joystick input by 45 deg into 2:1 isometric world coordinates
+      const wc = rawMove.x + rawMove.y;
+      const wr = rawMove.y - rawMove.x;
+      const len = Math.hypot(wc, wr) || 1;
+      move = { x: wc / len, y: wr / len };
       // Manual control always takes priority over a pending click destination.
       this.moveTarget = null;
       this.attackTarget = null;
@@ -599,6 +666,24 @@ export class Player extends Entity {
       this.facing = move;
       this.walkTimer += dt;
     }
+    const isoScreenX = this.facing.x - this.facing.y;
+    const isoScreenY = this.facing.x + this.facing.y;
+    if (Math.abs(isoScreenX) > 0.08) this.facingLeft = isoScreenX < 0;
+    if (Math.hypot(isoScreenX, isoScreenY) > 0.05) {
+      // Map (isoScreenX, isoScreenY) cleanly to 8 octants (0:S..7:SE) with small hysteresis
+      const ang = Math.atan2(isoScreenY, isoScreenX);
+      const rawOct = (((ang - Math.PI / 2) / (Math.PI / 4)) % 8 + 8) % 8;
+      const curCenter = this.dirIndex8;
+      let delta = rawOct - curCenter;
+      if (delta > 4) delta -= 8;
+      if (delta < -4) delta += 8;
+      if (Math.abs(delta) > 0.58) {
+        this.dirIndex8 = Math.round(rawOct) % 8;
+      }
+    }
+
+    const prevCol = this.col;
+    const prevRow = this.row;
     const sprintMultiplier = input.isSprintHeld() ? 2 : 1;
     const step = BASE_SPEED * (1 + this.moveSpeedBonus) * sprintMultiplier * dt;
     const nextCol = this.col + move.x * step;
@@ -606,6 +691,26 @@ export class Player extends Entity {
 
     if (map.isWalkable(Math.round(nextCol), Math.round(this.row))) this.col = nextCol;
     if (map.isWalkable(Math.round(this.col), Math.round(nextRow))) this.row = nextRow;
+
+    // Distance-synced stride progression (zero foot-sliding at any move speed!) + footstep FX triggers
+    const movedDist = Math.hypot(this.col - prevCol, this.row - prevRow);
+    const strideLen = this.isBlocking ? 1.15 : 1.45;
+    if (this.isMoving) {
+      this.walkDistance += movedDist > 0.0005 ? movedDist : step * 0.35;
+      const phase = (this.walkDistance / strideLen) % 1;
+      const crossedRight = this.lastStridePhase < 0.25 && phase >= 0.25;
+      const crossedLeft = this.lastStridePhase < 0.75 && phase >= 0.75;
+      if ((crossedRight || crossedLeft) && movedDist > 0.0005) {
+        this.onFootstep?.(this.col, this.row, move.x, move.y, this.isBlocking);
+      }
+      this.lastStridePhase = phase;
+    } else if (this.wasMoving) {
+      this.stopSquashTimer = 0.11;
+    }
+    this.wasMoving = this.isMoving;
+    this.stopSquashTimer = Math.max(0, this.stopSquashTimer - dt);
+    const targetLean = this.isMoving ? Math.max(-1, Math.min(1, isoScreenX)) * (sprintMultiplier > 1 ? 1.35 : 1) : 0;
+    this.smoothLeanX += (targetLean - this.smoothLeanX) * (1 - Math.exp(-dt * 12));
 
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - dt);
     this.attackFlashTimer = Math.max(0, this.attackFlashTimer - dt);
@@ -665,7 +770,88 @@ export class Player extends Entity {
   }
 
   private get facingAngle(): number {
-    return Math.atan2(this.facing.y, this.facing.x);
+    return Math.atan2(
+      (this.facing.x + this.facing.y) * ISO_HALF_H,
+      (this.facing.x - this.facing.y) * ISO_HALF_W,
+    );
+  }
+
+  private get isoPaladinAtlasPose(): { clip: PaladinClipId; sheet: IsoDirSheet; frame: number; dirRow: number } | null {
+    const ready = (s: IsoDirSheet) => s.image.complete && s.image.naturalWidth > 0;
+    if (!ready(IsoPaladinAtlas.run) || !ready(IsoPaladinAtlas.idle)) return null;
+    if (this.hurtFlashTimer > 0 && ready(IsoPaladinAtlas.hit)) {
+      const p = 1 - this.hurtFlashTimer / 0.15;
+      const frame = Math.min(IsoPaladinAtlas.hit.frames - 1, Math.floor(p * IsoPaladinAtlas.hit.frames));
+      return { clip: 'hit', sheet: IsoPaladinAtlas.hit, frame, dirRow: this.dirIndex8 };
+    }
+    if (this.spinTimer > 0 && ready(IsoPaladinAtlas.attack)) {
+      const p = 1 - this.spinTimer / SPIN_TIME;
+      const spinRow = (this.dirIndex8 + Math.floor(p * 8)) % 8;
+      const frame = Math.min(IsoPaladinAtlas.attack.frames - 1, 3 + Math.floor(p * 4));
+      return { clip: 'attack', sheet: IsoPaladinAtlas.attack, frame, dirRow: spinRow };
+    }
+    if (this.swingTimer > 0 && ready(IsoPaladinAtlas.attack)) {
+      const p = 1 - this.swingTimer / SWING_TIME;
+      const frame = Math.min(IsoPaladinAtlas.attack.frames - 1, Math.floor(p * IsoPaladinAtlas.attack.frames));
+      return { clip: 'attack', sheet: IsoPaladinAtlas.attack, frame, dirRow: this.dirIndex8 };
+    }
+    if (this.isBlocking) {
+      if (this.isMoving && ready(IsoPaladinAtlas.guardWalk)) {
+        const phase = (this.walkDistance / 1.15) % 1;
+        return {
+          clip: 'guardWalk',
+          sheet: IsoPaladinAtlas.guardWalk,
+          frame: Math.floor(phase * IsoPaladinAtlas.guardWalk.frames) % IsoPaladinAtlas.guardWalk.frames,
+          dirRow: this.dirIndex8,
+        };
+      }
+      if (ready(IsoPaladinAtlas.guard)) {
+        return {
+          clip: 'guard',
+          sheet: IsoPaladinAtlas.guard,
+          frame: Math.floor(this.animTimer * 8) % IsoPaladinAtlas.guard.frames,
+          dirRow: this.dirIndex8,
+        };
+      }
+    }
+    if (this.isMoving) {
+      const phase = (this.walkDistance / 1.45) % 1;
+      return {
+        clip: 'run',
+        sheet: IsoPaladinAtlas.run,
+        frame: Math.floor(phase * IsoPaladinAtlas.run.frames) % IsoPaladinAtlas.run.frames,
+        dirRow: this.dirIndex8,
+      };
+    }
+    return {
+      clip: 'idle',
+      sheet: IsoPaladinAtlas.idle,
+      frame: Math.floor(this.animTimer * 10) % IsoPaladinAtlas.idle.frames,
+      dirRow: this.dirIndex8,
+    };
+  }
+
+  private get isoPaladinFrame(): HTMLImageElement {
+    if (this.hurtFlashTimer > 0) return IsoPaladin.hit;
+    if (this.swingTimer > 0) {
+      const progress = 1 - this.swingTimer / SWING_TIME;
+      return progress < 0.35 ? IsoPaladin.attack[0] : IsoPaladin.attack[1];
+    }
+    if (this.spinTimer > 0) return IsoPaladin.attack[1];
+    if (this.isBlocking) {
+      if (this.isMoving) {
+        const list = IsoPaladin.guardWalk;
+        return list[Math.floor(this.walkTimer / 0.12) % list.length];
+      }
+      const list = IsoPaladin.guardIdle;
+      return list[Math.floor(this.animTimer / 0.32) % list.length];
+    }
+    if (this.isMoving) {
+      const list = IsoPaladin.run;
+      return list[Math.floor(this.walkTimer / 0.105) % list.length];
+    }
+    const list = IsoPaladin.idle;
+    return list[Math.floor(this.animTimer / 0.32) % list.length];
   }
 
   private startSwing() {
@@ -678,10 +864,12 @@ export class Player extends Entity {
       dy: HERO_BODY_DY,
       start: this.swingStart,
       sweep: this.swingDir * SWING_HALF_ARC * 2,
-      radius: 56,
-      thickness: 26,
+      radius: 66,
+      thickness: 28,
       duration: SWING_TIME,
-      fade: 0.12,
+      fade: 0.14,
+      isoFlatten: 0.62,
+      palette: this.equippedWeaponTheme.slashTheme,
     });
   }
 
@@ -723,35 +911,43 @@ export class Player extends Entity {
     return heroFrame(this.heroFrames, state, this.animTimer);
   }
 
-  private startSpin(radiusTiles: number) {
+  private startSpin(radiusTiles: number, palette: 'silver' | 'crimson' = 'silver') {
     this.spinDir = -this.swingDir;
     this.swingDir = this.spinDir;
     this.spinStart = this.facingAngle;
     this.spinTimer = SPIN_TIME;
-    this.spinRadiusPx = radiusTiles * TILE_SIZE;
+    const isoRadius = radiusTiles * ISO_HALF_W * Math.SQRT2;
+    this.spinRadiusPx = isoRadius;
     this.swingTimer = 0;
+    const activePalette = palette === 'crimson' ? 'crimson' : this.equippedWeaponTheme.slashTheme;
     this.vfx?.slash({
       col: this.col,
       row: this.row,
       dy: SPIN_DY,
       start: this.spinStart,
       sweep: this.spinDir * TAU,
-      radius: radiusTiles * TILE_SIZE,
-      thickness: 40,
+      radius: isoRadius,
+      thickness: palette === 'crimson' ? 54 : 46,
       duration: SPIN_TIME,
-      fade: 0.18,
+      fade: 0.22,
+      isoFlatten: 0.54,
+      palette: activePalette,
     });
-    this.vfx?.shake(3, 0.1);
+    this.vfx?.cleaveWave(this.col, this.row, radiusTiles, SPIN_DY, activePalette);
+    this.vfx?.cleaveScorch(this.col, this.row, radiusTiles, activePalette, palette === 'crimson' ? 1.7 : 1.35);
+    this.vfx?.shake(palette === 'crimson' ? 4.8 : 3.4, 0.13);
   }
 
-  /** Cleave sparks, staggered by the enemy's angle so they pop as the sweep reaches them. */
+  /** Cleave sparks, staggered by the enemy's isometric screen angle so they pop as the sweep reaches them. */
   private cleaveHitVfx(enemy: Enemy, isCrit: boolean) {
-    const angle = Math.atan2(enemy.row - this.row, enemy.col - this.col);
+    const dx = enemy.col - this.col;
+    const dy = enemy.row - this.row;
+    const angle = Math.atan2((dx + dy) * ISO_HALF_H, (dx - dy) * ISO_HALF_W);
     const swept = ((((angle - this.spinStart) * this.spinDir) % TAU) + TAU) % TAU;
     this.meleeHitVfx(enemy, isCrit, easeOutCubicInverse(swept / TAU) * SPIN_TIME, 0.04, 0.08);
   }
 
-  /** Charge: pale-gold afterimages that appear as the glide passes them, dust, speed lines, and a bash on arrival. */
+  /** Charge: 8-dir pale-gold afterimages, forward Aegis shockwave cone + parted dust wake, speed lines, and ground-crack shield bash on arrival. */
   private chargeVfx(fromCol: number, fromRow: number, rank: number) {
     const vfx = this.vfx;
     if (!vfx) return;
@@ -765,25 +961,43 @@ export class Player extends Entity {
     vfx.dust(fromCol, fromRow, dirX, dirY);
     if (dist < 0.3) return;
     vfx.speedStreaks(fromCol, fromRow, dirX, dirY, dist);
-    const img = this.currentFrame;
-    const flip = this.facing.x < -0.1;
+    vfx.chargeCone(fromCol, fromRow, this.col, this.row, DASH_RENDER_TIME, rank);
+
+    const useIsoPaladin = this.classDef.id === 'paladin';
+    const atlasSheet = useIsoPaladin && IsoPaladinAtlas.guardWalk.image.complete && IsoPaladinAtlas.guardWalk.image.naturalWidth > 0
+      ? IsoPaladinAtlas.guardWalk
+      : null;
+    const img: HTMLImageElement | HTMLCanvasElement = atlasSheet
+      ? atlasSheet.image
+      : useIsoPaladin
+        ? this.isoPaladinFrame
+        : this.currentFrame;
+    const flip = atlasSheet ? false : this.facingLeft;
+    const ghostW = atlasSheet ? 96 : useIsoPaladin ? 86 : SPRITE_WIDTH;
+    const ghostH = atlasSheet ? 96 : useIsoPaladin ? 86 : SPRITE_HEIGHT;
+    const dirRow = this.dirIndex8;
     const ghosts = [5, 7, 9][rank - 1] ?? 5;
     const ghostColor = ['rgba(255,226,140,0.85)', 'rgba(255,205,70,0.92)', 'rgba(255,250,225,0.95)'][rank - 1] ?? 'rgba(255,226,140,0.85)';
     for (let i = 0; i < ghosts; i++) {
       const f = i / ghosts;
       const col = fromCol + dx * f;
       const row = fromRow + dy * f;
+      const atlasFrame = atlasSheet ? Math.floor(f * atlasSheet.frames) % atlasSheet.frames : 0;
       vfx.later(DASH_RENDER_TIME * easeOutCubicInverse(f), () => {
         vfx.ghost({
           col,
           row,
           img,
           flip,
-          w: SPRITE_WIDTH,
-          h: SPRITE_HEIGHT,
+          w: ghostW,
+          h: ghostH,
+          sx: atlasSheet ? atlasFrame * atlasSheet.frameW : undefined,
+          sy: atlasSheet ? dirRow * atlasSheet.frameH : undefined,
+          sw: atlasSheet?.frameW,
+          sh: atlasSheet?.frameH,
           feetDy: GROUND_OFFSET,
           color: ghostColor,
-          alpha: 0.6,
+          alpha: 0.58,
           life: 0.2 + i * 0.03,
         });
       });
@@ -791,8 +1005,10 @@ export class Player extends Entity {
     const endCol = this.col;
     const endRow = this.row;
     vfx.later(DASH_RENDER_TIME, () => {
+      SFX.shieldSlam();
       vfx.shieldBash(endCol, endRow, dirX, dirY, [1, 1.3, 1.6][rank - 1] ?? 1);
-      vfx.shake([3, 4, 6][rank - 1] ?? 3, 0.1);
+      vfx.groundCrack(endCol, endRow, 1.25 + rank * 0.25, 1.15, rank >= 3 ? [255, 232, 130] : [135, 220, 255]);
+      vfx.shake([3.5, 4.5, 6.2][rank - 1] ?? 3.5, 0.12);
     });
   }
 
@@ -800,8 +1016,9 @@ export class Player extends Entity {
     const vfx = this.vfx;
     if (!vfx) return;
     vfx.glyph(this.col, this.row, radiusTiles);
+    vfx.groundCrack(this.col, this.row, radiusTiles * 0.62, 1.0, [255, 232, 145]);
     vfx.pillar(this.col, this.row, stats.pillar ?? 1);
-    vfx.motes(this.col, this.row, radiusTiles, 1.0, stats.motes ?? 1);
+    vfx.motes(this.col, this.row, radiusTiles, 1.25, (stats.motes ?? 1) * 1.15);
     vfx.tint(255, 205, 120, stats.tint ?? 0.16, 0.7);
     vfx.shake(stats.shake ?? 6, 0.25);
   }
@@ -1122,12 +1339,14 @@ export class Player extends Entity {
     };
   }
 
-  /** Called the frame Shield Wall runs out: shockwave knockback (rank 2) or a burst of the stored damage (rank 3). */
+  /** Called the frame Shield Wall runs out: crystalline shard shatter (all ranks) + shockwave knockback (rank 2) or stored-damage detonation (rank 3). */
   private endGuard(enemies: Enemy[], onDamageDealt?: DamageHook) {
     const cfg = this.guardCfg;
     this.guardCfg = null;
     if (!cfg) return;
     const vfx = this.vfx;
+    SFX.shieldShatter(cfg.burstRadius > 0);
+    vfx?.shieldShatter(this.col, this.row, DOME_RADIUS * (cfg.domeScale ?? 1), this.guardRank, cfg.burstRadius > 0);
     if (cfg.burstRadius > 0) {
       for (const enemy of enemies) {
         if (!enemy.isAlive) continue;
@@ -1141,6 +1360,7 @@ export class Player extends Entity {
         if (cfg.burstStun > 0) enemy.applyStun(cfg.burstStun);
       }
       vfx?.glyph(this.col, this.row, cfg.burstRadius, 0.9);
+      vfx?.groundCrack(this.col, this.row, cfg.burstRadius * 0.72, 1.15, [255, 238, 150]);
       vfx?.ring(this.col, this.row, cfg.burstRadius, 0.35, [255, 250, 225]);
       vfx?.shake(5, 0.2);
     } else if (cfg.shockRadius > 0 && this.mapRef) {
@@ -1177,11 +1397,12 @@ export class Player extends Entity {
       }
       if (pulled || this.vfx) this.vfx?.inwardStreaks(this.col, this.row, pullRange, SPIN_DY, rank >= 3 ? 8 : 6);
     }
-    this.startSpin(radius);
+    this.startSpin(radius, 'silver');
     this.cleaveSweep(slot, stats, enemies, onDamageDealt, stats.sweeps <= 1);
     if (stats.sweeps >= 2) {
       this.later(SPIN_TIME * 0.9, () => {
-        this.startSpin(radius);
+        SFX.swingHeavy();
+        this.startSpin(radius, 'crimson');
         this.cleaveSweep(slot, stats, enemies, onDamageDealt, true);
       });
     }
@@ -1313,8 +1534,10 @@ export class Player extends Entity {
       this.softHit?.(e.col, e.row, hit, isCrit ? '#ff8a3d' : '#ffe9a0');
       this.vfx?.impact(e.col, e.row, ENEMY_BODY_DY, Math.atan2(e.row - z.row, e.col - z.col), isCrit);
     }
+    this.vfx?.pillar(z.col, z.row, 0.92);
+    this.vfx?.groundCrack(z.col, z.row, z.radius * 0.78, 1.1, [255, 220, 120]);
     this.vfx?.ring(z.col, z.row, z.radius, 0.4, [255, 240, 190]);
-    this.vfx?.shake(4, 0.18);
+    this.vfx?.shake(4.5, 0.2);
     SFX.holyBell();
   }
 
@@ -1392,10 +1615,12 @@ export class Player extends Entity {
     if (fromCol !== undefined && fromRow !== undefined) {
       const dx = this.col - fromCol;
       const dy = this.row - fromRow;
-      const dist = Math.hypot(dx, dy) || 1;
-      this.knockbackX += (dx / dist) * 10;
-      this.knockbackY += (dy / dist) * 10;
-      if (domeUp) this.domeHit(Math.atan2(-dy, -dx));
+      const sx = (dx - dy) * ISO_HALF_W;
+      const sy = (dx + dy) * ISO_HALF_H;
+      const sdist = Math.hypot(sx, sy) || 1;
+      this.knockbackX += (sx / sdist) * 10;
+      this.knockbackY += (sy / sdist) * 10;
+      if (domeUp) this.domeHit(Math.atan2(-sy, -sx));
     }
     if (domeUp) SFX.blockHit();
     else SFX.playerHurt();
@@ -1688,9 +1913,16 @@ export class Player extends Entity {
   private setRarity(item: CraftItem, to: Rarity) {
     const from = item.rarity;
     this.setBase(item, Math.round((this.baseOf(item) * RARITY_MULT[to]) / RARITY_MULT[from]));
-    const bare = item.name.startsWith(RARITY_PREFIX[from]) ? item.name.slice(RARITY_PREFIX[from].length) : item.name;
-    item.name = RARITY_PREFIX[to] + bare;
     item.rarity = to;
+    const slot = 'slot' in item ? item.slot : undefined;
+    item.name = buildItemName({
+      id: item.id,
+      rarity: to,
+      classId: this.classDef.id,
+      slot,
+      iconSeed: item.iconSeed,
+      affixes: item.affixes,
+    });
   }
 
   private findItem(itemId: string): CraftItem | undefined {
@@ -1711,13 +1943,37 @@ export class Player extends Entity {
     }
     const { x: baseX, y: baseY } = camera.worldToScreen(drawCol, drawRow);
 
-    const bob = this.isMoving ? Math.sin(this.walkTimer * 10) * 2 : 0;
+    const useIsoPaladin = this.classDef.id === 'paladin';
+    const atlasPose = useIsoPaladin ? this.isoPaladinAtlasPose : null;
+
+    // Distance-synced stride bounce & turn lean (subtle when 3D atlas already carries full skeletal motion)
+    const strideRad = (this.walkDistance / (this.isBlocking ? 1.15 : 1.45)) * TAU;
+    const strideLift = this.isMoving ? Math.abs(Math.cos(strideRad)) : 0;
+    const bob = atlasPose ? 0 : this.isMoving ? -strideLift * (this.isBlocking ? 2.5 : 4.0) : 0;
+    const walkTilt = atlasPose
+      ? this.smoothLeanX * (this.isBlocking ? 0.025 : 0.045)
+      : this.isMoving
+        ? Math.sin(strideRad) * (this.isBlocking ? 0.032 : 0.048)
+        : 0;
     const lungeT = this.attackFlashTimer / 0.12;
-    const lungeX = this.facing.x * lungeT * 6;
-    const lungeY = this.facing.y * lungeT * 6;
+    const sf = camera.worldDirToScreen(this.facing.x, this.facing.y);
+    const sfLen = Math.hypot(sf.x, sf.y) || 1;
+    const lungeX = (sf.x / sfLen) * lungeT * 7;
+    const lungeY = (sf.y / sfLen) * lungeT * 7;
     const x = baseX + this.knockbackX + lungeX;
     const feetY = baseY + this.knockbackY + lungeY + bob + GROUND_OFFSET;
-    const bodyY = feetY - SPRITE_HEIGHT / 2;
+    const drawW = useIsoPaladin ? 96 : SPRITE_WIDTH;
+    const drawH = useIsoPaladin ? 96 : SPRITE_HEIGHT;
+    const bodyY = feetY - drawH * 0.48;
+
+    // Ground contact shadow pulses slightly smaller at mid-stride lift and wider on foot plant
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 20, 12, 0.38)';
+    ctx.beginPath();
+    const shScale = 1 - strideLift * 0.14;
+    ctx.ellipse(baseX + this.knockbackX, baseY + this.knockbackY + GROUND_OFFSET - 1, 22 * shScale, 10 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
     if (this.attackFlashTimer > 0 && !this.hasMeleeVfx) {
       ctx.fillStyle = 'rgba(255, 224, 130, 0.55)';
@@ -1765,33 +2021,124 @@ export class Player extends Entity {
       ctx.stroke();
     }
 
-    const frameImg = this.currentFrame;
-    const behind = this.facing.y < -0.5 && this.spinTimer <= 0;
-    if (behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
+    // Subtle weapon enchant / Legendary+ shimmer around feet & weapon
+    const wepTheme = this.equippedWeaponTheme;
+    const rarityGlow =
+      this.equippedItem.rarity === 'mythic'
+        ? '215,125,255'
+        : this.equippedItem.rarity === 'legendary'
+          ? '255,195,90'
+          : wepTheme.glowRgb;
+    if (useIsoPaladin && rarityGlow) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTimer * 3.6);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const gr = 30 + pulse * 6;
+      const gAura = ctx.createRadialGradient(baseX + this.knockbackX, baseY + this.knockbackY + GROUND_OFFSET - 2, 2, baseX + this.knockbackX, baseY + this.knockbackY + GROUND_OFFSET - 2, gr);
+      gAura.addColorStop(0, `rgba(${rarityGlow}, ${0.22 + pulse * 0.1})`);
+      gAura.addColorStop(1, `rgba(${rarityGlow}, 0)`);
+      ctx.fillStyle = gAura;
+      ctx.beginPath();
+      ctx.ellipse(baseX + this.knockbackX, baseY + this.knockbackY + GROUND_OFFSET - 2, gr, gr * 0.48, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
-    // Attack squash-stretch: subtle scale pulse along the facing axis during the 0.12s attack
-    // window, relaxing back to normal - same technique as Enemy's death squash/stretch.
-    const attackPulse = lungeT > 0 ? Math.sin(Math.PI * lungeT) * 0.14 : 0;
-    const stretchVertical = Math.abs(this.facing.y) >= Math.abs(this.facing.x);
-    const scaleX = 1 + attackPulse * (stretchVertical ? -0.6 : 1);
-    const scaleY = 1 + attackPulse * (stretchVertical ? 1 : -0.6);
+    const behind = sf.y < -10 && this.spinTimer <= 0;
+    if (!useIsoPaladin && behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
+
+    // Attack squash-stretch + brief grounded stop-settle squash
+    const attackPulse = lungeT > 0 ? Math.sin(Math.PI * lungeT) * 0.12 : 0;
+    const stopSettle = this.stopSquashTimer > 0 ? Math.sin((this.stopSquashTimer / 0.11) * Math.PI) * 0.055 : 0;
+    const stretchVertical = Math.abs(sf.y) >= Math.abs(sf.x);
+    const scaleX = 1 + attackPulse * (stretchVertical ? -0.5 : 1) + stopSettle;
+    const scaleY = 1 + attackPulse * (stretchVertical ? 1 : -0.5) - stopSettle;
 
     ctx.save();
     ctx.globalAlpha = this.isInvulnerable ? 0.55 : 1;
     ctx.translate(x, feetY);
-    if (this.facing.x < -0.1) ctx.scale(-1, 1);
+    if (!atlasPose && this.facingLeft) ctx.scale(-1, 1);
+    if (walkTilt !== 0) ctx.rotate(walkTilt);
     ctx.scale(scaleX, scaleY);
-    ctx.drawImage(frameImg, -SPRITE_WIDTH / 2, -SPRITE_HEIGHT, SPRITE_WIDTH, SPRITE_HEIGHT);
-    if (this.hurtFlashTimer > 0) {
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = `rgba(255,60,60,${Math.min(0.7, (this.hurtFlashTimer / 0.15) * 0.7)})`;
-      ctx.fillRect(-SPRITE_WIDTH / 2, -SPRITE_HEIGHT, SPRITE_WIDTH, SPRITE_HEIGHT);
+    if (atlasPose) {
+      const sheetImg = getGearedPaladinSheet(
+        atlasPose.sheet.image,
+        this.isoPaladinLook,
+        atlasPose.sheet.frameW,
+        atlasPose.sheet.frameH,
+        atlasPose.sheet.mask,
+      );
+      const sx = atlasPose.frame * atlasPose.sheet.frameW;
+      const sy = atlasPose.dirRow * atlasPose.sheet.frameH;
+      // Foot anchor sits near bottom 90% of the 128x128 3D frame; offset slightly down so boots sit dead on shadow
+      ctx.drawImage(
+        sheetImg,
+        sx,
+        sy,
+        atlasPose.sheet.frameW,
+        atlasPose.sheet.frameH,
+        -drawW / 2,
+        -drawH + 6,
+        drawW,
+        drawH,
+      );
+      // Modular 3D Holdout weapon overlay (real 3D Shortsword/Broadsword/Mace/Runeblade/Flamebrand/Warhammer/Greatsword!)
+      const wepLayer = IsoPaladinGearLayers.weapons[this.paladinWeaponLayerIndex];
+      drawPaladinGearLayer(ctx, wepLayer, atlasPose.clip, atlasPose.dirRow, atlasPose.frame, -drawW / 2, -drawH + 6, drawW, drawH);
+      // Modular 3D Holdout helmet overlay (bare heroic head when unequipped; real 3D Hood/Barbute/Antlers/Wings/Visor/Crown when equipped!)
+      const helmIdx = this.paladinHelmetLayerIndex;
+      if (helmIdx !== undefined) {
+        drawPaladinGearLayer(
+          ctx,
+          IsoPaladinGearLayers.helmets[helmIdx],
+          atlasPose.clip,
+          atlasPose.dirRow,
+          atlasPose.frame,
+          -drawW / 2,
+          -drawH + 6,
+          drawW,
+          drawH,
+        );
+      }
+      if (this.hurtFlashTimer > 0) {
+        const flashA = Math.min(0.68, (this.hurtFlashTimer / 0.15) * 0.68);
+        const bodySil = getTintedSilhouette(atlasPose.sheet.image, '#ff3c3c');
+        ctx.save();
+        ctx.globalAlpha = flashA;
+        if (bodySil) {
+          ctx.drawImage(bodySil, sx, sy, atlasPose.sheet.frameW, atlasPose.sheet.frameH, -drawW / 2, -drawH + 6, drawW, drawH);
+        }
+        const wepSil = wepLayer ? getTintedSilhouette(wepLayer, '#ff3c3c') : null;
+        if (wepSil) drawPaladinGearLayer(ctx, wepSil, atlasPose.clip, atlasPose.dirRow, atlasPose.frame, -drawW / 2, -drawH + 6, drawW, drawH);
+        if (helmIdx !== undefined) {
+          const helmImg = IsoPaladinGearLayers.helmets[helmIdx];
+          const helmSil = helmImg ? getTintedSilhouette(helmImg, '#ff3c3c') : null;
+          if (helmSil) drawPaladinGearLayer(ctx, helmSil, atlasPose.clip, atlasPose.dirRow, atlasPose.frame, -drawW / 2, -drawH + 6, drawW, drawH);
+        }
+        ctx.restore();
+      }
+    } else {
+      const frameImg: HTMLImageElement | HTMLCanvasElement = useIsoPaladin
+        ? getGearedPaladinFrame(this.isoPaladinFrame, this.isoPaladinLook)
+        : this.currentFrame;
+      if (frameImg instanceof HTMLImageElement ? frameImg.complete && frameImg.naturalWidth > 0 : true) {
+        ctx.drawImage(frameImg, -drawW / 2, -drawH, drawW, drawH);
+        if (this.hurtFlashTimer > 0) {
+          const sil = getTintedSilhouette(frameImg, '#ff3c3c');
+          if (sil) {
+            ctx.save();
+            ctx.globalAlpha = Math.min(0.68, (this.hurtFlashTimer / 0.15) * 0.68);
+            ctx.drawImage(sil, -drawW / 2, -drawH, drawW, drawH);
+            ctx.restore();
+          }
+        }
+      }
     }
     ctx.restore();
 
-    if (!behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
+    if (!useIsoPaladin && !behind) this.drawHeldGear(ctx, x, bodyY, feetY, shieldUp);
 
-    drawHealthBar(ctx, x, feetY - SPRITE_HEIGHT - 8, this.health / this.maxHealth);
+    drawHealthBar(ctx, x, feetY - drawH - 4, this.health / this.maxHealth);
   }
 
   /** The equipped weapon in the hand (swinging, spinning, or resting with a slight sway), plus

@@ -1,4 +1,5 @@
 import { SFX, audioSettings, saveAudioSettings, volumeCurve } from './Audio';
+import type { BiomeId } from '../world/Biomes';
 import menuUrl from '../assets/audio/music/menu_ashbringer.mp3';
 import explore1Url from '../assets/audio/music/explore1_dark_forest_theme.mp3';
 import explore2Url from '../assets/audio/music/explore2_dungeon_ambience.mp3';
@@ -76,6 +77,15 @@ class MusicManager {
     if (!SFX.unlocked) return;
     if (this.current && this.current.track === track) return;
     this.startVoice(track, TRACK_CROSSFADE);
+  }
+
+  /** Biome-matched orchestral music: boss track while the boss lives, otherwise explore1 (outdoors) or explore2 (underground). */
+  playBiome(biome: BiomeId, bossActive: boolean) {
+    if (bossActive) {
+      this.play('boss');
+      return;
+    }
+    this.play(biome === 'plains' || biome === 'forest' ? 'explore1' : 'explore2');
   }
 
   /** Floor music: boss track while the boss lives, otherwise alternate explore themes by depth. */

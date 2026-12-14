@@ -18,9 +18,15 @@ const iconUrls = import.meta.glob('../assets/sprites/icons/*.png', {
   query: '?url',
 }) as Record<string, string>;
 
+const isoIconUrls = import.meta.glob('../assets/iso/icons/*.png', {
+  eager: true,
+  import: 'default',
+  query: '?url',
+}) as Record<string, string>;
+
 function icon(name: string): HTMLImageElement {
   const img = new Image();
-  img.src = iconUrls[`../assets/sprites/icons/${name}.png`] ?? '';
+  img.src = isoIconUrls[`../assets/iso/icons/${name}.png`] ?? iconUrls[`../assets/sprites/icons/${name}.png`] ?? '';
   return img;
 }
 
@@ -28,12 +34,12 @@ function series(prefix: string, count: number): HTMLImageElement[] {
   return Array.from({ length: count }, (_, i) => icon(`${prefix}_${i + 1}`));
 }
 
-/** Number of armor variants per slot, ordered humble -> fancy (index 0 is the most basic). */
+/** Number of armor variants per slot, ordered humble -> fancy (all 4 slots share the same 6 fantasy sets). */
 export const ARMOR_ICON_COUNTS: Record<ArmorSlot, number> = {
   helmet: 6,
   chest: 6,
-  gloves: 5,
-  boots: 5,
+  gloves: 6,
+  boots: 6,
 };
 
 /** Number of weapon tiers per class, ordered humble -> fancy. */
@@ -121,9 +127,23 @@ export function itemIcon(item: IconSubject, classId: ClassId): HTMLImageElement 
   return item.slot ? armorIcon(item.slot, index) : weaponIcon(classId, index);
 }
 
-/** Largest integer scale at which the icon still fits inside a square box (minimum 1). */
+const POTION_ICON = icon('pickup_potion');
+const MATERIALS_ICON = icon('pickup_materials');
+
+/** Crisp 96x96 healing potion icon for ground pickups. */
+export function potionIcon(): HTMLImageElement {
+  return POTION_ICON;
+}
+
+/** Crisp 96x96 Artisan's Materials Pouch icon for Inventory/HUD. */
+export function materialsPouchIcon(): HTMLImageElement {
+  return MATERIALS_ICON;
+}
+
+/** Fits an icon cleanly inside a square box: exact fractional scale for 64x64 icons, integer scale for 16x16 icons. */
 export function fitScale(img: HTMLImageElement, box: number): number {
   const longest = Math.max(img.naturalWidth, img.naturalHeight, 1);
+  if (longest >= 48) return Math.max(0.25, box / longest);
   return Math.max(1, Math.floor(box / longest));
 }
 
@@ -133,16 +153,16 @@ export function newIconSeed(): number {
 }
 
 /**
- * Draws any icon centered on (cx, cy) at an integer pixel scale with smoothing off, so
- * non-square weapon icons sit correctly inside a square inventory/HUD slot.
+ * Draws any icon centered on (cx, cy). Uses smooth high-quality scaling for 64x64 fantasy icons
+ * and nearest-neighbour integer scaling for legacy 16x16 icons.
  */
 export function drawIcon(ctx: CanvasRenderingContext2D, img: HTMLImageElement, cx: number, cy: number, scale: number): void {
   if (!img.complete || img.naturalWidth === 0) return;
   const w = img.naturalWidth * scale;
   const h = img.naturalHeight * scale;
   const prev = ctx.imageSmoothingEnabled;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(img, Math.round(cx - w / 2), Math.round(cy - h / 2), w, h);
+  ctx.imageSmoothingEnabled = img.naturalWidth >= 48;
+  ctx.drawImage(img, Math.round(cx - w / 2), Math.round(cy - h / 2), Math.round(w), Math.round(h));
   ctx.imageSmoothingEnabled = prev;
 }
 
@@ -155,6 +175,8 @@ export const ICON_ATTRIBUTION =
 
 export function iconsReady(): Promise<void> {
   const all: HTMLImageElement[] = [
+    POTION_ICON,
+    MATERIALS_ICON,
     ...Object.values(ARMOR_ICONS).flat(),
     ...Object.values(WEAPON_ICONS).flat(),
     ...CLASS_IDS.flatMap((c) => SLOTS.map((s) => SKILL_ICONS[c][s])),

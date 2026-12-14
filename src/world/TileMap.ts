@@ -1,8 +1,9 @@
-import { TILE_SIZE } from '../core/Grid';
-import { Sprites, WallTiles, PropTiles } from '../core/Sprites';
-import { drawContained } from '../core/renderUtils';
+import { ISO_HALF_H, ISO_HALF_W, ISO_TILE_H, ISO_TILE_W } from '../core/Grid';
+import { BIOME_SPRITES, drawPropStripFrame, IsoCave, IsoDungeon, IsoForest, IsoPlains, IsoProps } from '../core/IsoSprites';
 import type { Camera } from '../core/Camera';
 import { generateDungeon, type Room, type FountainPlacement } from './DungeonGenerator';
+import { generateOverworld } from './OverworldGenerator';
+import { biomeForDepth, biomeIdForDepth, type BiomeId } from './Biomes';
 
 export const TILE = {
   FLOOR: 0,
@@ -10,246 +11,58 @@ export const TILE = {
   WALL: 2,
   CRATE: 3,
   COLUMN: 4,
+  LANDMARK: 5,
 } as const;
 
-const TILE_SPRITE: Record<number, HTMLImageElement> = {
-  [TILE.FLOOR]: Sprites.floor,
-  [TILE.PATH]: Sprites.path,
-  [TILE.CRATE]: Sprites.crate,
-};
+export type LandmarkKind = 'house_thatch' | 'house_tile' | 'house_ruin' | 'signpost' | 'well' | 'cart' | 'boulders_berry';
 
-// Most floor/path tiles use the plain sprite - a handful of positions (picked deterministically
-// from their coordinates, not per-frame randomness) get a texture variant instead, so a big room
-// doesn't read as one flat tile stamped out identically everywhere. Wall tiles use the same
-// position-hash trick for their own texture variety (see wallSprites() below), on top of real
-// neighbor-based autotiling.
-const FLOOR_VARIANTS = [Sprites.floorB, Sprites.floorC, Sprites.floorD];
+export interface Landmark {
+  col: number;
+  row: number;
+  kind: LandmarkKind;
+  footprintW: number;
+  footprintH: number;
+}
 
 export function positionHash(col: number, row: number): number {
   const h = (col * 131 + row * 977) ^ (col * 17);
   return Math.abs(h) % 100;
 }
 
-function pick(variants: HTMLImageElement[], col: number, row: number): HTMLImageElement {
-  return variants[positionHash(col, row) % variants.length];
-}
-
-function tileSprite(col: number, row: number, type: number): HTMLImageElement {
-  const hash = positionHash(col, row);
-  if (type === TILE.FLOOR && hash < 24) {
-    return FLOOR_VARIANTS[hash % FLOOR_VARIANTS.length];
-  }
-  return TILE_SPRITE[type];
-}
-
-// Body row - the flat "roof" of a wall segment, used wherever a wall tile isn't the one
-// directly facing a floor/path tile. wall.png (wall_mid.png) doubles as this set's "mid" piece.
-const WALL_BODY_VARIANTS = [WallTiles.left, Sprites.wall, WallTiles.right];
-// Top-cap row - the "front face" of the wall, used wherever a wall tile's south neighbor is
-// floor/path (the tile the player actually walks up to and reads as a vertical surface).
-const WALL_CAP_VARIANTS = [WallTiles.topLeft, WallTiles.topMid, WallTiles.topRight];
-// Straight vertical side-column pieces, for a wall tile whose only open orthogonal neighbor is
-// to one side (a room's west or east border). edgeLeft/edgeRight are confirmed interchangeable
-// for either side; edgeMidLeft/edgeMidRight are each correctly sided to the open direction.
-const WALL_SIDE_VARIANTS_WEST = [WallTiles.edgeLeft, WallTiles.edgeRight, WallTiles.edgeMidLeft];
-const WALL_SIDE_VARIANTS_EAST = [WallTiles.edgeLeft, WallTiles.edgeRight, WallTiles.edgeMidRight];
-// Milestone 3 ("Level Dressing & Hazards") - wall banner colors, selected by a second hash.
-// Yellow is reserved exclusively for the stairs breadcrumb trail (wayfinding/balance milestone)
-// so it never collides with a random decorative banner elsewhere on the floor - the decorative
-// pool below is a 3-way pick, not 4.
-const DECORATIVE_BANNER_SPRITES = [WallTiles.bannerRed, WallTiles.bannerBlue, WallTiles.bannerGreen];
-
 function isOpenNeighbor(map: TileMap, col: number, row: number): boolean {
   return map.tileAt(col, row) !== TILE.WALL;
 }
 
-/**
- * Picks which sprite(s) render a WALL tile, based on which of its neighbors are floor/path
- * (autotiling) - see CREDITS.txt's "Milestone 2 (Autotiled Walls)" section for the full mapping
- * this implements and how it was visually verified. Returns 1-2 layers to draw back-to-front:
- * a fully-opaque body backdrop (always safe to draw first) plus an optional partially-
- * transparent overlay (cap/side/corner trim) that only paints the part of the tile that reads
- * as "facing" a neighboring floor/path tile.
- */
-function wallSprites(map: TileMap, col: number, row: number): HTMLImageElement[] {
-  // Literal map edge: outer-boundary pieces are position-based, not neighbor-based, and take
-  // priority over everything else. No south-facing outer piece exists in this pack (confirmed
-  // gap, see CREDITS.txt), so only the west/east columns and their two north corners get this
-  // treatment - the map's south edge falls through to regular body/cap autotiling instead.
-  if (col === 0) {
-    if (row === 0) return [WallTiles.outerTopLeft];
-    return [pick([WallTiles.outerFrontLeft, WallTiles.outerMidLeft], col, row)];
-  }
-  if (col === map.width - 1) {
-    if (row === 0) return [WallTiles.outerTopRight];
-    return [pick([WallTiles.outerFrontRight, WallTiles.outerMidRight], col, row)];
-  }
-
-  const north = isOpenNeighbor(map, col, row - 1);
-  const south = isOpenNeighbor(map, col, row + 1);
-  const east = isOpenNeighbor(map, col + 1, row);
-  const west = isOpenNeighbor(map, col - 1, row);
-  const openCount = (north ? 1 : 0) + (south ? 1 : 0) + (east ? 1 : 0) + (west ? 1 : 0);
-  const backdrop = pick(WALL_BODY_VARIANTS, col, row);
-
-  if (openCount === 0) {
-    // A literal room corner (e.g. a rectangle's 4 corners) has no orthogonal floor neighbor at
-    // all - the floor is only diagonally adjacent - so it needs its own convex-corner check.
-    const northEast = isOpenNeighbor(map, col + 1, row - 1);
-    const northWest = isOpenNeighbor(map, col - 1, row - 1);
-    const southEast = isOpenNeighbor(map, col + 1, row + 1);
-    const southWest = isOpenNeighbor(map, col - 1, row + 1);
-    if (southEast) return [backdrop, WallTiles.edgeTopLeft];
-    if (southWest) return [backdrop, WallTiles.edgeTopRight];
-    if (northEast) return [backdrop, WallTiles.edgeBottomLeft];
-    if (northWest) return [backdrop, WallTiles.edgeBottomRight];
-    return [backdrop];
-  }
-
-  if (openCount === 1) {
-    if (south) return [backdrop, pick(WALL_CAP_VARIANTS, col, row)];
-    if (east) return [backdrop, pick(WALL_SIDE_VARIANTS_WEST, col, row)];
-    if (west) return [backdrop, pick(WALL_SIDE_VARIANTS_EAST, col, row)];
-    return [backdrop]; // North open only - this pack has no dedicated "back face" piece.
-  }
-
-  // openCount >= 2: either a T-junction (a corridor punching into a straight wall run) or an
-  // inner/concave room corner (an L-shape or Plus-shape bend). No distinct concave-corner piece
-  // exists in this pack (confirmed open question, see CREDITS.txt), so the T-junction pieces
-  // double for both roles - verified in-engine to produce no seams either way, only a cosmetic
-  // notch-direction choice. Two of the four (tshapeBottomLeft/Right) are only partially opaque
-  // (same stub-plus-band footprint as edgeBottomLeft/Right, confirmed by alpha-channel dump, not
-  // assumed from the other two being fully opaque), so this always layers them over the body
-  // backdrop like every other overlay - an in-engine screenshot caught the transparent gap this
-  // produced when first implemented without the backdrop.
-  if (!north) return [backdrop, pick([WallTiles.tshapeBottomLeft, WallTiles.tshapeBottomRight], col, row)];
-  if (!south) return [backdrop, pick([WallTiles.tshapeLeft, WallTiles.tshapeRight], col, row)];
-  if (!east) return [backdrop, WallTiles.tshapeRight];
-  return [backdrop, WallTiles.tshapeLeft];
-}
-
-/** A WALL tile is a "cap" tile when its south neighbor is open (floor/path) - the front-facing
- * row a player actually walks up to. This is also the only wall-facing this pack's art supports
- * for dressing (no south-facing cap sprite exists), so banners/column_wall/fountains all target
- * this same category. */
 function isCapTile(map: TileMap, col: number, row: number): boolean {
   return map.tileAt(col, row) === TILE.WALL && isOpenNeighbor(map, col, row + 1);
 }
 
-/** Eligible trail-wall tile (wayfinding/balance milestone, Part A): a WALL cap tile (south
- * neighbor open) whose south neighbor is specifically PATH, not FLOOR - the concrete rule for
- * "only on corridor walls, never inside rooms" - plus the same straight-run-of-3 guard the
- * regular dressing eligibility check above uses, so a trail banner never lands on a corner or
- * T-junction stub. */
+/** Eligible trail-wall tile: a WALL cap tile bordering a PATH tile on a straight wall run. */
 function isTrailEligibleTile(map: TileMap, col: number, row: number): boolean {
   if (!isCapTile(map, col, row)) return false;
   if (map.tileAt(col, row + 1) !== TILE.PATH) return false;
   return isCapTile(map, col - 1, row) && isCapTile(map, col + 1, row);
 }
 
-/** Shared wall-dressing roll (Part 2): hash < 4% banner (color from a second hash mod 3, the
- * decorative pool), 4% <= hash < 7% column_wall, otherwise no dressing - one roll per tile so a
- * banner and a wall-column never compete for the same spot. */
-function wallDressingRoll(
-  col: number,
-  row: number,
-): { kind: 'banner'; colorIndex: number } | { kind: 'columnWall' } | null {
-  const hash = positionHash(col, row);
-  if (hash < 4) {
-    const colorIndex = Math.abs(col * 733 + row * 193) % DECORATIVE_BANNER_SPRITES.length;
-    return { kind: 'banner', colorIndex };
-  }
-  if (hash < 7) return { kind: 'columnWall' };
-  return null;
-}
-
-/** Eligibility + minimum-spacing guard for the shared wall-dressing roll above, plus the
- * stairs-trail override (wayfinding/balance milestone): the tile must be a cap tile that's part
- * of a straight run (west/east neighbors also cap tiles, keeping dressing off
- * corners/T-junctions/corridor-punch stubs). If this tile is a trail breadcrumb, it always wins
- * with a forced yellow banner regardless of what the normal roll would have produced; otherwise
- * neither neighbor may have already rolled dressing of its own (recomputed on the fly, no stored
- * state needed). */
-function wallDressing(
-  map: TileMap,
-  col: number,
-  row: number,
-): { kind: 'banner'; sprite: HTMLImageElement } | { kind: 'columnWall' } | null {
-  if (!isCapTile(map, col, row) || !isCapTile(map, col - 1, row) || !isCapTile(map, col + 1, row)) return null;
-  if (map.isTrail(col, row)) return { kind: 'banner', sprite: WallTiles.bannerYellow };
-  const roll = wallDressingRoll(col, row);
-  if (!roll) return null;
-  if (wallDressingRoll(col - 1, row) || wallDressingRoll(col + 1, row)) return null;
-  if (roll.kind === 'columnWall') return roll;
-  return { kind: 'banner', sprite: DECORATIVE_BANNER_SPRITES[roll.colorIndex] };
-}
-
-// Native pixel footprint of column.png/column_wall.png - 16x48 (3 tiles tall), confirmed via
-// CREDITS.txt's Milestone 3 art verification, not a flat single-tile sprite like every other
-// prop in this file. Drawn bottom-anchored, same tall-sprite technique already used for
-// knight_m/ogre in Enemy.ts/Player.ts.
-const COLUMN_NATIVE_W = 16;
-const COLUMN_NATIVE_H = 48;
-const COLUMN_DRAW_SCALE = TILE_SIZE / COLUMN_NATIVE_W;
-
-/** Draws a 3-tile-tall prop (column.png or column_wall.png) bottom-anchored on the tile at
- * screen position (x,y) - its bottom edge sits flush with this tile's bottom edge and it
- * extends upward over the 2 tiles north of it. column_wall uses this to fully replace (not
- * overlay) the cap tile's normal autotiled render plus the 2 wall-body tiles above it - it
- * bakes its own full wall backdrop in, so drawing both would show two stone textures stacked. */
-function drawTallProp(ctx: CanvasRenderingContext2D, sprite: HTMLImageElement, x: number, y: number) {
-  if (!sprite.complete || sprite.naturalWidth === 0) return;
-  const w = COLUMN_NATIVE_W * COLUMN_DRAW_SCALE;
-  const h = COLUMN_NATIVE_H * COLUMN_DRAW_SCALE;
-  ctx.drawImage(sprite, x - w / 2, y + TILE_SIZE / 2 - h, w, h);
-}
-
-const FOUNTAIN_FRAME_TIME = 0.13; // AnimationClip's default cadence - no custom timing needed.
-const FOUNTAIN_MID_FRAMES: Record<'blue' | 'red', HTMLImageElement[]> = {
-  blue: [WallTiles.fountainMidBlueF0, WallTiles.fountainMidBlueF1, WallTiles.fountainMidBlueF2],
-  red: [WallTiles.fountainMidRedF0, WallTiles.fountainMidRedF1, WallTiles.fountainMidRedF2],
-};
-const FOUNTAIN_BASIN_FRAMES: Record<'blue' | 'red', HTMLImageElement[]> = {
-  blue: [WallTiles.fountainBasinBlueF0, WallTiles.fountainBasinBlueF1, WallTiles.fountainBasinBlueF2],
-  red: [WallTiles.fountainBasinRedF0, WallTiles.fountainBasinRedF1, WallTiles.fountainBasinRedF2],
-};
-
-/** Fountains animate continuously regardless of game state (purely cosmetic, never gameplay-
- * synced), so this ticks off wall-clock time instead of threading a dt-accumulated timer through
- * the tile-render call chain - same reasoning as the torch-flicker effect in GameplayScene. */
-function fountainFrame(frames: HTMLImageElement[]): HTMLImageElement {
-  const elapsed = performance.now() / 1000;
-  return frames[Math.floor(elapsed / FOUNTAIN_FRAME_TIME) % frames.length];
-}
-
-/** Skull decals (Part 5): 3% of eligible FLOOR tiles at depth 1-2, ramping to 6% by depth 6+. */
-function skullDensity(depth: number): number {
-  if (depth <= 2) return 3;
-  return Math.min(6, 3 + (depth - 2) * 0.75);
-}
-
-function shouldDrawSkull(col: number, row: number, depth: number): boolean {
-  // Different offset than the plain positionHash(col,row) used for floor-texture variants above,
-  // so skull placement doesn't correlate with which floor variant a tile happens to use.
-  const hash = positionHash(col + 541, row + 877);
-  return hash < skullDensity(depth);
-}
-
 export class TileMap {
   readonly width: number;
   readonly height: number;
   readonly depth: number;
+  readonly biome: BiomeId;
+  readonly landmarks: Landmark[];
   private tiles: number[][];
   private fountainByWall = new Map<string, FountainPlacement>();
   private fountainByTop = new Map<string, FountainPlacement>();
   private fountainByBasin = new Map<string, FountainPlacement>();
   private trail = new Set<string>();
 
-  constructor(layout: number[][], fountains: FountainPlacement[] = [], depth = 1) {
+  constructor(layout: number[][], fountains: FountainPlacement[] = [], depth = 1, landmarks: Landmark[] = []) {
     this.tiles = layout;
     this.height = layout.length;
     this.width = layout[0]?.length ?? 0;
     this.depth = depth;
+    this.biome = biomeIdForDepth(depth);
+    this.landmarks = landmarks;
     for (const f of fountains) {
       this.fountainByWall.set(`${f.wallCol},${f.wallRow}`, f);
       this.fountainByTop.set(`${f.wallCol},${f.wallRow - 1}`, f);
@@ -300,101 +113,368 @@ export class TileMap {
   }
 }
 
-/** Draws one flat tile, centered on the camera's projected (col,row) point. Wall tiles need the
- * full map to pick their autotiled sprite(s) from their neighbors; every other tile type is
- * self-contained. */
-export function renderTileAt(ctx: CanvasRenderingContext2D, camera: Camera, map: TileMap, col: number, row: number, type: number) {
-  const { x, y } = camera.worldToScreen(col, row);
+export interface IsoDrawable {
+  depth: number;
+  render(ctx: CanvasRenderingContext2D, camera: Camera): void;
+}
 
-  if (type === TILE.WALL) {
-    // Fountain overlays (Part 3) take priority over everything else on a WALL tile - the
-    // mid/top frames fully replace the normal autotiled render at their exact position.
-    const fountainTop = map.fountainAtTop(col, row);
-    if (fountainTop) {
-      ctx.drawImage(WallTiles.fountainTop1, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-      return;
-    }
-    const fountainMid = map.fountainAtWall(col, row);
-    if (fountainMid) {
-      const sprite = fountainFrame(FOUNTAIN_MID_FRAMES[fountainMid.color]);
-      ctx.drawImage(sprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-      return;
-    }
+/** Computes the tight grid bounding box visible inside the current isometric viewport. */
+function visibleTileBounds(
+  camera: Camera,
+  map: TileMap,
+  viewW: number,
+  viewH: number,
+): { minCol: number; maxCol: number; minRow: number; maxRow: number } {
+  const pad = 220;
+  const corners = [
+    camera.screenToWorld(-pad, -pad),
+    camera.screenToWorld(viewW + pad, -pad),
+    camera.screenToWorld(-pad, viewH + pad),
+    camera.screenToWorld(viewW + pad, viewH + pad),
+  ];
+  let minCol = Infinity;
+  let maxCol = -Infinity;
+  let minRow = Infinity;
+  let maxRow = -Infinity;
+  for (const c of corners) {
+    if (c.col < minCol) minCol = c.col;
+    if (c.col > maxCol) maxCol = c.col;
+    if (c.row < minRow) minRow = c.row;
+    if (c.row > maxRow) maxRow = c.row;
+  }
+  return {
+    minCol: Math.max(0, Math.floor(minCol) - 1),
+    maxCol: Math.min(map.width - 1, Math.ceil(maxCol) + 1),
+    minRow: Math.max(0, Math.floor(minRow) - 1),
+    maxRow: Math.min(map.height - 1, Math.ceil(maxRow) + 1),
+  };
+}
 
-    const dressing = wallDressing(map, col, row);
-    if (dressing?.kind === 'columnWall') {
-      // Replaces rather than overlays - column_wall bakes its own full wall-body backdrop in
-      // (see CREDITS.txt), so the normal wallSprites() draw below is skipped entirely here.
-      drawTallProp(ctx, PropTiles.columnWall, x, y);
-      return;
+function hasOpenNearby(map: TileMap, col: number, row: number, radius = 2): boolean {
+  for (let dr = -radius; dr <= radius; dr++) {
+    for (let dc = -radius; dc <= radius; dc++) {
+      if (dc === 0 && dr === 0) continue;
+      if (map.tileAt(col + dc, row + dr) !== TILE.WALL) return true;
     }
+  }
+  return false;
+}
 
-    for (const sprite of wallSprites(map, col, row)) {
-      if (sprite && sprite.complete && sprite.naturalWidth > 0) {
-        ctx.drawImage(sprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+function biomeFloorSprite(biome: BiomeId, col: number, row: number, type: number): HTMLImageElement {
+  const pack = BIOME_SPRITES[biome];
+  if (type === TILE.PATH) return pack.path;
+  const h = positionHash(col, row);
+  if (pack.floors.length === 4) {
+    if (h < 54) return pack.floors[0];
+    if (h < 72) return pack.floors[1];
+    if (h < 88) return pack.floors[2];
+    return pack.floors[3];
+  }
+  return pack.floors[h < 68 ? 0 : 1 % pack.floors.length];
+}
+
+function landmarkSprite(kind: LandmarkKind): { img: HTMLImageElement; width: number; bottomPad: number; shadowRx: number } {
+  switch (kind) {
+    case 'house_thatch':
+      return { img: IsoPlains.houseThatch, width: 205, bottomPad: 44, shadowRx: 78 };
+    case 'house_tile':
+      return { img: IsoPlains.houseTile, width: 210, bottomPad: 44, shadowRx: 80 };
+    case 'house_ruin':
+      return { img: IsoPlains.houseRuin, width: 196, bottomPad: 42, shadowRx: 74 };
+    case 'well':
+      return { img: IsoPlains.well, width: 86, bottomPad: 20, shadowRx: 32 };
+    case 'cart':
+      return { img: IsoPlains.cart, width: 108, bottomPad: 22, shadowRx: 42 };
+    case 'signpost':
+      return { img: IsoPlains.signpost, width: 64, bottomPad: 16, shadowRx: 18 };
+    case 'boulders_berry':
+      return { img: IsoPlains.bouldersBerry, width: 92, bottomPad: 20, shadowRx: 36 };
+  }
+}
+
+function drawGroundShadow(ctx: CanvasRenderingContext2D, x: number, y: number, rx: number, ry: number, alpha = 0.32) {
+  ctx.save();
+  ctx.fillStyle = `rgba(10, 20, 12, ${alpha})`;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSpriteBottomAnchored(
+  ctx: CanvasRenderingContext2D,
+  sprite: HTMLImageElement,
+  x: number,
+  bottomY: number,
+  targetW: number,
+) {
+  if (!sprite.complete || sprite.naturalWidth === 0) return;
+  const scale = targetW / sprite.naturalWidth;
+  const h = sprite.naturalHeight * scale;
+  ctx.drawImage(sprite, x - targetW / 2, bottomY - h, targetW, h);
+}
+
+/**
+ * Pass 1 (flat isometric ground): draws all visible 2:1 diamond floor/path tiles plus
+ * biome ground decals and darkened earth beneath border walls, back-to-front.
+ */
+export function renderIsoGround(
+  ctx: CanvasRenderingContext2D,
+  camera: Camera,
+  map: TileMap,
+  viewW: number,
+  viewH: number,
+) {
+  const { minCol, maxCol, minRow, maxRow } = visibleTileBounds(camera, map, viewW, viewH);
+  const drawW = ISO_TILE_W + 1.5;
+  const drawH = ISO_TILE_H + 1.5;
+  const biome = map.biome;
+  const biomeCfg = biomeForDepth(map.depth);
+  const pack = BIOME_SPRITES[biome];
+
+  const minSum = minCol + minRow;
+  const maxSum = maxCol + maxRow;
+  for (let sum = minSum; sum <= maxSum; sum++) {
+    const cStart = Math.max(minCol, sum - maxRow);
+    const cEnd = Math.min(maxCol, sum - minRow);
+    for (let col = cStart; col <= cEnd; col++) {
+      const row = sum - col;
+      const type = map.tileAt(col, row);
+      const isBorderWall = type === TILE.WALL && hasOpenNearby(map, col, row, 2);
+      if (type === TILE.WALL && !isBorderWall) continue;
+
+      const { x, y } = camera.worldToScreen(col, row);
+      const floorImg = isBorderWall ? pack.floors[0] : biomeFloorSprite(biome, col, row, type === TILE.LANDMARK ? TILE.FLOOR : type);
+      if (floorImg.complete && floorImg.naturalWidth > 0) {
+        ctx.drawImage(floorImg, x - drawW / 2, y - drawH / 2, drawW, drawH);
+      }
+
+      if (isBorderWall) {
+        ctx.fillStyle = biomeCfg.borderShade;
+        ctx.beginPath();
+        ctx.moveTo(x, y - ISO_HALF_H - 0.5);
+        ctx.lineTo(x + ISO_HALF_W + 0.5, y);
+        ctx.lineTo(x, y + ISO_HALF_H + 0.5);
+        ctx.lineTo(x - ISO_HALF_W - 0.5, y);
+        ctx.closePath();
+        ctx.fill();
+      } else if (type === TILE.FLOOR && !map.fountainAtBasin(col, row)) {
+        const decalHash = positionHash(col + 541, row + 877);
+        if (decalHash < 6 && pack.decals.length > 0) {
+          const decal = pack.decals[decalHash % pack.decals.length];
+          drawSpriteBottomAnchored(ctx, decal, x, y + 12, biome === 'forest' ? 52 : 44);
+        }
       }
     }
-    if (dressing?.kind === 'banner') {
-      const banner = dressing.sprite;
-      if (banner.complete && banner.naturalWidth > 0) {
-        ctx.drawImage(banner, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
+  }
+}
+
+/**
+ * Collects every visible tall isometric world structure (biome trees/cliffs/castle walls,
+ * houses & village landmarks, columns, crates, fountains, and wayfinding banners) as
+ * depth-sortable drawables so characters walk cleanly behind and in front of them.
+ */
+export function collectIsoTileDrawables(
+  camera: Camera,
+  map: TileMap,
+  viewW: number,
+  viewH: number,
+  playerCol: number,
+  playerRow: number,
+): IsoDrawable[] {
+  const { minCol, maxCol, minRow, maxRow } = visibleTileBounds(camera, map, viewW, viewH);
+  const out: IsoDrawable[] = [];
+  const playerScreen = camera.worldToScreen(playerCol, playerRow);
+  const playerDepth = playerCol + playerRow;
+  const biome = map.biome;
+  const biomeCfg = biomeForDepth(map.depth);
+  const pack = BIOME_SPRITES[biome];
+
+  // Village houses & multi-tile landmarks (depth-sorted cleanly with trees & characters)
+  for (const lm of map.landmarks) {
+    if (lm.col < minCol - 3 || lm.col > maxCol + 3 || lm.row < minRow - 3 || lm.row > maxRow + 3) continue;
+    const spec = landmarkSprite(lm.kind);
+    const depth = lm.col + lm.row + (lm.footprintW > 1 ? 0.55 : 0);
+    out.push({
+      depth,
+      render(ctx, cam) {
+        const { x, y } = cam.worldToScreen(lm.col, lm.row);
+        const blocksPlayer =
+          depth > playerDepth &&
+          Math.abs(x - playerScreen.x) < spec.width * 0.48 &&
+          y > playerScreen.y - 20 &&
+          y < playerScreen.y + 170;
+        ctx.save();
+        if (blocksPlayer) ctx.globalAlpha = 0.4;
+        drawGroundShadow(ctx, x, y + spec.bottomPad * 0.45, spec.shadowRx, spec.shadowRx * 0.44, 0.32);
+        drawSpriteBottomAnchored(ctx, spec.img, x, y + spec.bottomPad, spec.width);
+        ctx.restore();
+      },
+    });
+  }
+
+  for (let row = minRow; row <= maxRow; row++) {
+    for (let col = minCol; col <= maxCol; col++) {
+      const type = map.tileAt(col, row);
+      const depth = col + row;
+
+      // Trail wayfinding banner standing beside open-world roads or on dungeon walls
+      if (type !== TILE.WALL && map.isTrail(col, row)) {
+        out.push({
+          depth: depth + 0.1,
+          render(ctx, cam) {
+            const { x, y } = cam.worldToScreen(col, row);
+            drawGroundShadow(ctx, x, y + 10, 14, 7, 0.28);
+            drawSpriteBottomAnchored(ctx, IsoProps.bannerYellow, x, y + 12, 58);
+          },
+        });
+      }
+
+      if (type === TILE.WALL) {
+        if (!hasOpenNearby(map, col, row, 2)) continue;
+        const isTrail = map.isTrail(col, row);
+        const isFountainWall = !!map.fountainAtWall(col, row);
+        const h = positionHash(col * 3 + 7, row * 5 + 11);
+        const isDirectBorder = hasOpenNearby(map, col, row, 1);
+
+        out.push({
+          depth,
+          render(ctx, cam) {
+            const { x, y } = cam.worldToScreen(col, row);
+            const blocksPlayer =
+              depth > playerDepth &&
+              Math.abs(x - playerScreen.x) < 76 &&
+              y > playerScreen.y - 16 &&
+              y < playerScreen.y + 135;
+
+            ctx.save();
+            if (blocksPlayer) ctx.globalAlpha = 0.36;
+
+            if (biome === 'plains') {
+              if (isTrail) {
+                drawGroundShadow(ctx, x, y + 12, 34, 16, 0.3);
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallRuin, x, y + ISO_HALF_H, 86);
+                drawSpriteBottomAnchored(ctx, IsoProps.bannerYellow, x, y + 6, 62);
+              } else if (isFountainWall) {
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallRuin, x, y + ISO_HALF_H, 96);
+              } else if (!isDirectBorder) {
+                drawGroundShadow(ctx, x, y + 14, 42, 20, 0.34);
+                drawSpriteBottomAnchored(ctx, h < 62 ? IsoPlains.wallTree : IsoPlains.wallPine, x, y + ISO_HALF_H + 4, 130);
+              } else if (h < 38) {
+                drawGroundShadow(ctx, x, y + 14, 40, 18, 0.34);
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallTree, x, y + ISO_HALF_H + 4, 124);
+              } else if (h < 60) {
+                drawGroundShadow(ctx, x, y + 14, 34, 16, 0.32);
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallPine, x, y + ISO_HALF_H + 4, 108);
+              } else if (h < 78) {
+                drawGroundShadow(ctx, x, y + 12, 38, 18, 0.3);
+                drawSpriteBottomAnchored(ctx, IsoPlains.bushFlowers, x, y + ISO_HALF_H + 2, 104);
+              } else if (h < 90) {
+                drawGroundShadow(ctx, x, y + 14, 40, 18, 0.28);
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallHedge, x, y + ISO_HALF_H + 2, 98);
+              } else {
+                drawGroundShadow(ctx, x, y + 14, 42, 20, 0.28);
+                drawSpriteBottomAnchored(ctx, IsoPlains.wallRuin, x, y + ISO_HALF_H + 2, 96);
+              }
+            } else if (biome === 'forest') {
+              drawGroundShadow(ctx, x, y + 14, 42, 20, 0.38);
+              if (isTrail) {
+                drawSpriteBottomAnchored(ctx, IsoForest.wallTree, x, y + ISO_HALF_H + 4, 118);
+                drawSpriteBottomAnchored(ctx, IsoProps.bannerYellow, x, y + 12, 58);
+              } else if (h < 56) {
+                drawSpriteBottomAnchored(ctx, IsoForest.wallTree, x, y + ISO_HALF_H + 4, 132);
+              } else if (h < 84) {
+                drawSpriteBottomAnchored(ctx, IsoForest.wallWillow, x, y + ISO_HALF_H + 4, 130);
+              } else {
+                drawSpriteBottomAnchored(ctx, IsoForest.decalFerns, x, y + ISO_HALF_H + 2, 96);
+              }
+            } else if (biome === 'cave') {
+              drawGroundShadow(ctx, x, y + 14, 44, 20, 0.38);
+              const caveWall = h < 34 ? IsoCave.wallCrystal : IsoCave.wallCliff;
+              drawSpriteBottomAnchored(ctx, caveWall, x, y + ISO_HALF_H + 4, 106);
+              if (isTrail) {
+                drawSpriteBottomAnchored(ctx, IsoProps.bannerYellow, x, y + 6, 58);
+              }
+            } else {
+              // Dungeon (Ancient Keep)
+              drawGroundShadow(ctx, x, y + 14, 44, 20, 0.36);
+              const dunWall = isDirectBorder && h < 22 ? IsoDungeon.wallTorch : IsoDungeon.wallBrick;
+              drawSpriteBottomAnchored(ctx, dunWall, x, y + ISO_HALF_H + 4, 104);
+              if (isTrail) {
+                drawSpriteBottomAnchored(ctx, IsoProps.bannerYellow, x, y + 6, 58);
+              } else if (isDirectBorder && h === 42) {
+                drawSpriteBottomAnchored(ctx, IsoDungeon.banner, x, y + 8, 56);
+              }
+            }
+            ctx.restore();
+          },
+        });
+        continue;
+      }
+
+      if (type === TILE.COLUMN) {
+        out.push({
+          depth,
+          render(ctx, cam) {
+            const { x, y } = cam.worldToScreen(col, row);
+            drawGroundShadow(ctx, x, y + 12, 28, 13, 0.36);
+            drawSpriteBottomAnchored(ctx, pack.column, x, y + 18, biome === 'cave' ? 76 : 68);
+          },
+        });
+        continue;
+      }
+
+      if (type === TILE.CRATE) {
+        out.push({
+          depth,
+          render(ctx, cam) {
+            const { x, y } = cam.worldToScreen(col, row);
+            drawGroundShadow(ctx, x, y + 12, 28, 14, 0.34);
+            drawSpriteBottomAnchored(ctx, pack.crate, x, y + 18, biome === 'forest' ? 78 : 66);
+          },
+        });
+        continue;
+      }
+
+      const fountainBasin = map.fountainAtBasin(col, row);
+      if (fountainBasin) {
+        out.push({
+          depth,
+          render(ctx, cam) {
+            const { x, y } = cam.worldToScreen(col, row);
+            const nowSec = performance.now() / 1000;
+            drawGroundShadow(ctx, x, y + 14, 40, 19, 0.34);
+            const fIdx = Math.floor(nowSec * 10 + col * 3 + row) % IsoProps.fountain3d.frames;
+            const fSize = 104;
+            const drew3d = drawPropStripFrame(ctx, IsoProps.fountain3d, fIdx, x - fSize / 2, y + 26 - fSize, fSize, fSize);
+            if (!drew3d) {
+              drawSpriteBottomAnchored(ctx, pack.fountain, x, y + 20, 92);
+            }
+            const pulse = 0.5 + 0.5 * Math.sin(nowSec * 3.1 + col);
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            const grad = ctx.createRadialGradient(x, y - 8, 2, x, y - 8, 40);
+            grad.addColorStop(0, `rgba(${biomeCfg.fountainGlowRgb}, ${0.22 + pulse * 0.16})`);
+            grad.addColorStop(1, `rgba(${biomeCfg.fountainGlowRgb}, 0)`);
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.ellipse(x, y - 8, 40, 20, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          },
+        });
       }
     }
-    return;
   }
-
-  if (type === TILE.COLUMN) {
-    // Column art is taller than a flat floor tile (a real prop, not ground texture), same
-    // approach as CRATE below - draw the floor underneath first, then the tall column on top.
-    const floorSprite = tileSprite(col, row, TILE.FLOOR);
-    if (floorSprite.complete && floorSprite.naturalWidth > 0) {
-      ctx.drawImage(floorSprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-    }
-    drawTallProp(ctx, PropTiles.column, x, y);
-    return;
-  }
-
-  const sprite = tileSprite(col, row, type);
-  if (!sprite || !sprite.complete || sprite.naturalWidth === 0) return;
-  if (type === TILE.CRATE) {
-    // Crate art is taller than a flat floor tile (a real prop, not ground texture), so
-    // draw the floor underneath first, then contain-fit the crate anchored at the bottom.
-    const floorSprite = tileSprite(col, row, TILE.FLOOR);
-    if (floorSprite.complete && floorSprite.naturalWidth > 0) {
-      ctx.drawImage(floorSprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-    }
-    drawContained(ctx, sprite, x - TILE_SIZE / 2, y - TILE_SIZE * 1.3, TILE_SIZE, TILE_SIZE * 1.3);
-    return;
-  }
-  ctx.drawImage(sprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-
-  const fountainBasin = map.fountainAtBasin(col, row);
-  if (fountainBasin) {
-    const basinSprite = fountainFrame(FOUNTAIN_BASIN_FRAMES[fountainBasin.color]);
-    ctx.drawImage(basinSprite, x - TILE_SIZE / 2, y - TILE_SIZE / 2, TILE_SIZE, TILE_SIZE);
-  } else if (type === TILE.FLOOR && shouldDrawSkull(col, row, map.depth)) {
-    // Floor tiles only, never PATH (Part 5) - keeps corridors visually clean so a trap's
-    // telegraph animation never competes with ground clutter. Anchored low/small (~60% tile
-    // size) so it reads as ground detritus, not a floating prop.
-    drawContained(ctx, PropTiles.skull, x - TILE_SIZE * 0.3, y - TILE_SIZE * 0.1, TILE_SIZE * 0.6, TILE_SIZE * 0.6);
-  }
+  return out;
 }
 
 /** Casts a soft shadow from a wall into the floor tile directly below it, so flat tiles
  * read as having depth instead of two flush sprites meeting at a hard seam. */
 export function renderWallShadows(ctx: CanvasRenderingContext2D, camera: Camera, map: TileMap) {
-  map.forEachTile((col, row, type) => {
-    if (type === TILE.WALL) return;
-    if (map.tileAt(col, row - 1) !== TILE.WALL) return;
-    const { x, y } = camera.worldToScreen(col, row);
-    const top = y - TILE_SIZE / 2;
-    const shadowHeight = TILE_SIZE * 0.45;
-    const grad = ctx.createLinearGradient(x, top, x, top + shadowHeight);
-    grad.addColorStop(0, 'rgba(0,0,0,0.45)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(x - TILE_SIZE / 2, top, TILE_SIZE, shadowHeight);
-  });
+  void ctx;
+  void camera;
+  void map;
 }
 
 /** Finds the closest walkable tile to (col,row), spiralling outward ring by ring. Used as a
@@ -511,7 +591,25 @@ export function createDungeonMap(depth = 1, forceBossArena = false): {
   fountains: FountainPlacement[];
   traps: { col: number; row: number }[];
   roomEntrances: { col: number; row: number }[];
+  backPoint?: { col: number; row: number };
+  forwardPoint?: { col: number; row: number };
+  roadMarkers?: { col: number; row: number }[];
 } {
+  const biomeCfg = biomeForDepth(depth);
+  if (biomeCfg.isOpenWorld) {
+    const ow = generateOverworld(depth, biomeCfg.id, forceBossArena);
+    return {
+      map: new TileMap(ow.layout, ow.fountains, depth, ow.landmarks),
+      rooms: ow.rooms,
+      columns: ow.columns,
+      fountains: ow.fountains,
+      traps: ow.traps,
+      roomEntrances: ow.roomEntrances,
+      backPoint: ow.backPoint,
+      forwardPoint: ow.forwardPoint,
+      roadMarkers: ow.roadMarkers,
+    };
+  }
   const { layout, rooms, columns, fountains, traps, roomEntrances } = generateDungeon(depth, forceBossArena);
   return { map: new TileMap(layout, fountains, depth), rooms, columns, fountains, traps, roomEntrances };
 }

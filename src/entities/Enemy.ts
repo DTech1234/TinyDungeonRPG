@@ -3,13 +3,18 @@ import { findShortestPath, type TileMap } from '../world/TileMap';
 import type { Player } from './Player';
 import type { Camera } from '../core/Camera';
 import { drawHealthBar, drawTelegraphRing } from '../core/renderUtils';
-import { ENEMY_ANIM } from '../core/Animation';
+import { getTintedEnemyFrame, ISO_ENEMIES } from '../core/IsoSprites';
+import type { EnemyProjectileStyle } from './EnemyProjectile';
 import { SFX } from '../core/Audio';
-import { TILE_SIZE } from '../core/Grid';
+import { ISO_HALF_H, ISO_HALF_W, TILE_SIZE } from '../core/Grid';
 import type { DamageHook } from './Player';
+
+export type EnemyFootstepHook = (col: number, row: number, dirX: number, dirY: number, heavy: boolean) => void;
 
 const DETECT_RANGE = 4;
 const MELEE_RANGE = 1.0;
+const MELEE_WINDUP_TIME = 0.17;
+const MELEE_LUNGE_TIME = 0.16;
 const BOSS_REPATH_INTERVAL = 0.4;
 const BOSS_MAX_PATH_TILES = 25;
 export const BASE_ENEMY_SPEED = 1.6;
@@ -21,14 +26,84 @@ const GROUND_OFFSET = 10; // how far below the tile-center point a character's f
 export type EnemyKind =
   | 'slime'
   | 'goblin'
+  | 'goblin_archer'
   | 'demon'
   | 'bat'
   | 'spider'
+  | 'bone_archer'
   | 'ghost'
   | 'wizard'
   | 'knight'
   | 'boss_demon'
   | 'boss_zombie';
+
+const ENEMY_DISPLAY_NAME: Record<EnemyKind, string> = {
+  slime: 'Slime',
+  goblin: 'Goblin',
+  goblin_archer: 'Goblin Archer',
+  demon: 'Imp',
+  bat: 'Giant Bat',
+  spider: 'Forest Spider',
+  bone_archer: 'Frost Marksman',
+  ghost: 'Wraith',
+  wizard: 'Dark Shaman',
+  knight: 'Obsidian Brute',
+  boss_demon: 'Demon Lord',
+  boss_zombie: 'Rotten Colossus',
+};
+
+interface RangedSpec {
+  range: number;
+  minDist: number;
+  windup: number;
+  cooldown: number;
+  projSpeed: number;
+  projRange: number;
+  style: EnemyProjectileStyle;
+  telegraphColor: string;
+}
+
+const RANGED_SPECS: Partial<Record<EnemyKind, RangedSpec>> = {
+  goblin_archer: {
+    range: 5.6,
+    minDist: 2.2,
+    windup: 0.55,
+    cooldown: 2.3,
+    projSpeed: 4.8,
+    projRange: 7.5,
+    style: 'arrow',
+    telegraphColor: '#ffe078',
+  },
+  bone_archer: {
+    range: 6.4,
+    minDist: 2.5,
+    windup: 0.5,
+    cooldown: 1.95,
+    projSpeed: 6.0,
+    projRange: 8.5,
+    style: 'spectral',
+    telegraphColor: '#88f0ff',
+  },
+  wizard: {
+    range: 6.2,
+    minDist: 2.6,
+    windup: 0.6,
+    cooldown: 2.35,
+    projSpeed: 5.3,
+    projRange: 8.5,
+    style: 'firebolt',
+    telegraphColor: '#ffa84a',
+  },
+};
+
+function hasLineOfSight(map: TileMap, c0: number, r0: number, c1: number, r1: number): boolean {
+  const steps = Math.max(2, Math.ceil(Math.hypot(c1 - c0, r1 - r0) * 2.5));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (!map.isWalkable(Math.round(c0 + (c1 - c0) * t), Math.round(r0 + (r1 - r0) * t))) return false;
+  }
+  return true;
+}
 
 /** True for either boss visual family (milestone 4, "A Real Boss Fight") - both share the
  * identical 2-phase attack kit, just a different skin, per the user's call to ship both now
@@ -40,7 +115,7 @@ export function isBossKind(kind: EnemyKind): boolean {
 export type EnemySpawnProjectileHook = (
   dirX: number,
   dirY: number,
-  opts: { speed: number; range: number; damage: number },
+  opts: { speed: number; range: number; damage: number; style?: EnemyProjectileStyle },
 ) => void;
 export type BossPhaseTransitionHook = (col: number, row: number) => void;
 
@@ -93,11 +168,11 @@ export const ELITE_COLOR: Record<EliteAffix, string> = {
 const OUTLINE_DIRS: ReadonlyArray<readonly [number, number]> = [
   [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7],
 ];
-const silhouetteCache = new WeakMap<HTMLImageElement, Map<string, HTMLCanvasElement>>();
+const silhouetteCache = new WeakMap<HTMLImageElement | HTMLCanvasElement, Map<string, HTMLCanvasElement>>();
 
 /** Solid-color copy of a sprite frame (alpha preserved), built once per frame+color and reused
  * every render - the outline glow is just this drawn offset in several directions. */
-function getSilhouette(img: HTMLImageElement, color: string): HTMLCanvasElement {
+function getSilhouette(img: HTMLImageElement | HTMLCanvasElement, color: string): HTMLCanvasElement {
   let byColor = silhouetteCache.get(img);
   if (!byColor) {
     byColor = new Map();
@@ -106,8 +181,8 @@ function getSilhouette(img: HTMLImageElement, color: string): HTMLCanvasElement 
   let canvas = byColor.get(color);
   if (!canvas) {
     canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth || img.width;
-    canvas.height = img.naturalHeight || img.height;
+    canvas.width = img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width;
+    canvas.height = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height;
     const c = canvas.getContext('2d')!;
     c.drawImage(img, 0, 0);
     c.globalCompositeOperation = 'source-atop';
@@ -130,9 +205,11 @@ const SPRITE_SCALE = 2.6;
 const NATIVE_SIZE: Record<EnemyKind, { w: number; h: number }> = {
   slime: { w: 16, h: 23 },
   goblin: { w: 16, h: 16 },
+  goblin_archer: { w: 16, h: 16 },
   demon: { w: 16, h: 16 },
   bat: { w: 16, h: 16 },
   spider: { w: 16, h: 23 },
+  bone_archer: { w: 16, h: 23 },
   ghost: { w: 16, h: 23 },
   wizard: { w: 16, h: 23 },
   knight: { w: 32, h: 36 },
@@ -170,9 +247,23 @@ export class Enemy extends Entity {
   private attackTimer = 0;
   private knockbackX = 0;
   private knockbackY = 0;
+  private facingLeft = false;
+  /** 8-direction index matching 3D-to-2D atlas rows: 0:S, 1:SW, 2:W, 3:NW, 4:N, 5:NE, 6:E, 7:SE. */
+  private dirIndex8 = 0;
+  /** Ranged monster telegraph wind-up timer (>0 while aiming a shot). */
+  private rangedWindup = 0;
+  private rangedTargetX = 0;
+  private rangedTargetY = 0;
+  /** Melee anticipation coil & forward strike lunge so monsters visibly strike instead of bumping. */
+  private meleeWindup = 0;
+  private meleeLungeTimer = 0;
+  private meleeDirX = 0;
+  private meleeDirY = 0;
   private hitFlashTimer = 0;
   private deathTimer = 0;
   private walkTimer = 0;
+  private walkDistance = 0;
+  private lastStepPhase = 0;
   /** Always advancing (unlike walkTimer, which freezes while idle) so idle animations keep
    * playing their breathe-loop even while the enemy stands still. */
   private animTimer = 0;
@@ -367,12 +458,17 @@ export class Enemy extends Entity {
     onDamageDealt?: DamageHook,
     onSpawnProjectile?: EnemySpawnProjectileHook,
     onPhaseTransition?: BossPhaseTransitionHook,
+    onFootstep?: EnemyFootstepHook,
   ) {
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    this.meleeLungeTimer = Math.max(0, this.meleeLungeTimer - dt);
     this.animTimer += dt;
     const kbDecay = Math.max(0, 1 - dt * 10);
     this.knockbackX *= kbDecay;
     this.knockbackY *= kbDecay;
+
+    const prevCol = this.col;
+    const prevRow = this.row;
 
     if (!this.isAlive) {
       this.deathTimer = Math.min(DEATH_ANIM_TIME, this.deathTimer + dt);
@@ -382,27 +478,153 @@ export class Enemy extends Entity {
 
     if (this.stunTimer > 0) {
       this.isMoving = false;
+      this.rangedWindup = 0;
+      this.meleeWindup = 0;
       return;
     }
 
+    const emitFootsteps = () => {
+      const movedDist = Math.hypot(this.col - prevCol, this.row - prevRow);
+      if (movedDist > 0.0005) {
+        this.walkDistance += movedDist;
+        const isoClip = ISO_ENEMIES[this.kind];
+        const loco = isoClip?.locomotion ?? 'walk';
+        if (loco !== 'fly') {
+          const strideLen = loco === 'heavy' ? 1.15 : loco === 'hop' ? 0.95 : 0.85;
+          const phase = (this.walkDistance / strideLen) % 1;
+          const crossedA = this.lastStepPhase < 0.25 && phase >= 0.25;
+          const crossedB = this.lastStepPhase < 0.75 && phase >= 0.75;
+          if ((crossedA || crossedB) && (loco === 'heavy' || this.isBoss || loco === 'hop' || Math.random() < 0.45)) {
+            onFootstep?.(this.col, this.row, this.col - prevCol, this.row - prevRow, loco === 'heavy' || this.isBoss);
+          }
+          this.lastStepPhase = phase;
+        }
+      }
+    };
+
+    const updateFacingDir = (vx: number, vy: number) => {
+      const isoX = vx - vy;
+      const isoY = vx + vy;
+      if (Math.abs(isoX) > 0.08) this.facingLeft = isoX < 0;
+      if (Math.hypot(isoX, isoY) > 0.05) {
+        const ang = Math.atan2(isoY, isoX);
+        const rawOct = (((ang - Math.PI / 2) / (Math.PI / 4)) % 8 + 8) % 8;
+        let delta = rawOct - this.dirIndex8;
+        if (delta > 4) delta -= 8;
+        if (delta < -4) delta += 8;
+        if (Math.abs(delta) > 0.58) {
+          this.dirIndex8 = Math.round(rawOct) % 8;
+        }
+      }
+    };
+
     if (this.isBoss) {
       this.updateBoss(dt, player, map, onDamageDealt, onSpawnProjectile, onPhaseTransition);
+      const mdx = this.col - prevCol;
+      const mdy = this.row - prevRow;
+      if (Math.hypot(mdx, mdy) > 0.001) updateFacingDir(mdx, mdy);
+      else updateFacingDir(player.col - this.col, player.row - this.row);
+      emitFootsteps();
       return;
     }
 
     const dx = player.col - this.col;
     const dy = player.row - this.row;
     const dist = Math.hypot(dx, dy);
+    updateFacingDir(dx, dy);
 
     this.attackTimer = Math.max(0, this.attackTimer - dt);
     this.isMoving = false;
 
+    const ranged = RANGED_SPECS[this.kind];
+    if (ranged && onSpawnProjectile) {
+      // Currently winding up a telegraphed ranged shot
+      if (this.rangedWindup > 0) {
+        this.rangedWindup -= dt;
+        if (this.rangedWindup <= 0) {
+          onSpawnProjectile(this.rangedTargetX, this.rangedTargetY, {
+            speed: ranged.projSpeed,
+            range: ranged.projRange,
+            damage: this.damage,
+            style: ranged.style,
+          });
+          this.attackTimer = ranged.cooldown;
+        }
+        return;
+      }
+
+      const detectR = Math.max(this.detectRange, ranged.range + 1.2);
+      if (dist <= ranged.range && dist > 0.01 && hasLineOfSight(map, this.col, this.row, player.col, player.row)) {
+        if (this.attackTimer === 0) {
+          this.rangedWindup = ranged.windup;
+          this.rangedTargetX = dx / dist;
+          this.rangedTargetY = dy / dist;
+          return;
+        }
+        // Gently backstep while reloading if the player gets right up close
+        if (dist < ranged.minDist) {
+          const bx = -dx / dist;
+          const by = -dy / dist;
+          const nextCol = this.col + bx * this.speed * 0.65 * this.moveFactor * dt;
+          const nextRow = this.row + by * this.speed * 0.65 * this.moveFactor * dt;
+          let moved = false;
+          if (map.isWalkable(Math.round(nextCol), Math.round(this.row))) {
+            this.col = nextCol;
+            moved = true;
+          }
+          if (map.isWalkable(Math.round(this.col), Math.round(nextRow))) {
+            this.row = nextRow;
+            moved = true;
+          }
+          this.isMoving = moved;
+          if (moved) this.walkTimer += dt;
+          emitFootsteps();
+        }
+        return;
+      }
+
+      if (dist <= detectR && dist > 0.01) {
+        const dirX = dx / dist;
+        const dirY = dy / dist;
+        const nextCol = this.col + dirX * this.speed * this.moveFactor * dt;
+        const nextRow = this.row + dirY * this.speed * this.moveFactor * dt;
+        let moved = false;
+        if (map.isWalkable(Math.round(nextCol), Math.round(this.row))) {
+          this.col = nextCol;
+          moved = true;
+        }
+        if (map.isWalkable(Math.round(this.col), Math.round(nextRow))) {
+          this.row = nextRow;
+          moved = true;
+        }
+        this.isMoving = moved;
+        if (moved) this.walkTimer += dt;
+        emitFootsteps();
+      }
+      return;
+    }
+
+    // Active melee wind-up anticipation: brief visible coil before lunging forward to strike
+    if (this.meleeWindup > 0) {
+      this.meleeWindup -= dt;
+      if (this.meleeWindup <= 0) {
+        this.meleeLungeTimer = MELEE_LUNGE_TIME;
+        if (dist <= MELEE_RANGE * 1.45) {
+          player.takeDamage(this.damage, this.col, this.row);
+          onDamageDealt?.(player.col, player.row, this.damage);
+          player.applyThorns(this);
+        }
+        this.attackTimer = ATTACK_COOLDOWN;
+      }
+      return;
+    }
+
     if (dist <= MELEE_RANGE) {
       if (this.attackTimer === 0) {
-        player.takeDamage(this.damage, this.col, this.row);
-        onDamageDealt?.(player.col, player.row, this.damage);
-        player.applyThorns(this);
-        this.attackTimer = ATTACK_COOLDOWN;
+        this.meleeWindup = MELEE_WINDUP_TIME;
+        const len = dist || 1;
+        this.meleeDirX = dx / len;
+        this.meleeDirY = dy / len;
       }
       return;
     }
@@ -423,6 +645,7 @@ export class Enemy extends Entity {
       }
       this.isMoving = moved;
       if (moved) this.walkTimer += dt;
+      emitFootsteps();
     }
   }
 
@@ -470,6 +693,8 @@ export class Enemy extends Entity {
     const dx = player.col - this.col;
     const dy = player.row - this.row;
     const dist = Math.hypot(dx, dy);
+    const isoFaceX = dx - dy;
+    if (Math.abs(isoFaceX) > 0.12) this.facingLeft = isoFaceX < 0;
     this.isMoving = false;
     this.bossRepathTimer -= dt;
     if (this.bossRepathTimer <= 0) {
@@ -662,9 +887,11 @@ export class Enemy extends Entity {
     if (fromCol !== undefined && fromRow !== undefined) {
       const dx = this.col - fromCol;
       const dy = this.row - fromRow;
-      const dist = Math.hypot(dx, dy) || 1;
-      this.knockbackX += (dx / dist) * 12;
-      this.knockbackY += (dy / dist) * 12;
+      const sx = (dx - dy) * ISO_HALF_W;
+      const sy = (dx + dy) * ISO_HALF_H;
+      const sdist = Math.hypot(sx, sy) || 1;
+      this.knockbackX += (sx / sdist) * 12;
+      this.knockbackY += (sy / sdist) * 12;
     }
     if (wasAlive && !this.isAlive) SFX.enemyDeath();
   }
@@ -672,14 +899,134 @@ export class Enemy extends Entity {
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
     if (!this.isVisible) return;
     const { x: baseX, y: baseY } = camera.worldToScreen(this.col, this.row);
-    const bob = this.isAlive && this.isMoving ? Math.sin(this.walkTimer * 9) * 2 : 0;
+    const isoClip = ISO_ENEMIES[this.kind];
+    const bob = !isoClip && this.isAlive && this.isMoving ? Math.sin(this.walkTimer * 9) * 2 : 0;
     const x = baseX + this.knockbackX;
     const y = baseY + this.knockbackY + bob + GROUND_OFFSET;
+    const eliteScale = this.elite ? 1.2 : this.isBoss && !isoClip ? BOSS_RENDER_SCALE_MULT : 1;
+    let w: number;
+    let h: number;
+    if (isoClip) {
+      h = isoClip.heightPx * eliteScale;
+      w = h;
+    } else {
+      const native = NATIVE_SIZE[this.kind];
+      w = native.w * SPRITE_SCALE * eliteScale;
+      h = native.h * SPRITE_SCALE * eliteScale;
+    }
 
-    const native = NATIVE_SIZE[this.kind];
-    const eliteScale = this.elite ? 1.2 : this.isBoss ? BOSS_RENDER_SCALE_MULT : 1;
-    const w = native.w * SPRITE_SCALE * eliteScale;
-    const h = native.h * SPRITE_SCALE * eliteScale;
+    // Distance-synced stride + melee wind-up coil / forward lunge + gentle idle breathing
+    const loco = isoClip?.locomotion ?? 'walk';
+    const atlas = isoClip?.atlas;
+    const atlasReady =
+      !!atlas &&
+      atlas.idle.image.complete &&
+      atlas.idle.image.naturalWidth > 0 &&
+      atlas.run.image.complete &&
+      atlas.run.image.naturalWidth > 0;
+
+    let runFrameIndex = 0;
+    let atlasSheet = atlas?.idle;
+    let atlasFrame = 0;
+    if (atlasReady && atlas) {
+      if (this.isMoving) {
+        atlasSheet = atlas.run;
+        const strideLen = loco === 'heavy' ? 1.35 : loco === 'hop' ? 1.05 : 1.0;
+        const distFrames = Math.floor((this.walkDistance / strideLen) * atlas.run.frames);
+        const timeFrames = Math.floor(this.walkTimer * 14);
+        atlasFrame = (loco === 'fly' ? timeFrames : distFrames) % atlas.run.frames;
+        runFrameIndex = atlasFrame;
+      } else {
+        atlasSheet = atlas.idle;
+        atlasFrame = Math.floor(this.animTimer * 8) % atlas.idle.frames;
+      }
+    }
+
+    const pickFrame = (): HTMLImageElement => {
+      if (this.isMoving) {
+        const strideLen = loco === 'heavy' ? 1.15 : loco === 'hop' ? 0.95 : 0.85;
+        const distFrames = Math.floor((this.walkDistance / strideLen) * isoClip.run.length);
+        const timeFrames = Math.floor(this.walkTimer / isoClip.runCadence);
+        runFrameIndex = (loco === 'fly' ? timeFrames : distFrames) % isoClip.run.length;
+        return isoClip.run[runFrameIndex];
+      }
+      return isoClip.idle[Math.floor(this.animTimer / 0.32) % isoClip.idle.length];
+    };
+
+    const frameImg = atlasReady ? atlas!.idle.image : pickFrame();
+
+    // Melee anticipation offset & squash-stretch
+    let meleeOffX = 0;
+    let meleeOffY = 0;
+    let squashX = 1;
+    let squashY = 1;
+    if (this.isAlive) {
+      if (this.meleeWindup > 0) {
+        const wt = 1 - this.meleeWindup / MELEE_WINDUP_TIME;
+        const sf = camera.worldDirToScreen(this.meleeDirX, this.meleeDirY);
+        const sl = Math.hypot(sf.x, sf.y) || 1;
+        // Coil back slightly & squash before striking
+        meleeOffX = -(sf.x / sl) * wt * 6;
+        meleeOffY = -(sf.y / sl) * wt * 4;
+        squashX = 1 + wt * 0.12;
+        squashY = 1 - wt * 0.11;
+      } else if (this.meleeLungeTimer > 0) {
+        const lt = Math.sin((this.meleeLungeTimer / MELEE_LUNGE_TIME) * Math.PI);
+        const sf = camera.worldDirToScreen(this.meleeDirX, this.meleeDirY);
+        const sl = Math.hypot(sf.x, sf.y) || 1;
+        meleeOffX = (sf.x / sl) * lt * 12;
+        meleeOffY = (sf.y / sl) * lt * 8;
+        squashX = 1 - lt * 0.08;
+        squashY = 1 + lt * 0.1;
+      } else if (!this.isMoving && loco !== 'fly') {
+        // Gentle idle breathing so standing monsters feel alive
+        const br = Math.sin(this.animTimer * 3.6 + this.col * 1.7);
+        squashX = 1 - br * 0.018;
+        squashY = 1 + br * 0.022;
+      }
+    }
+
+    // Per-locomotion physical bounce, hover, or scuttle tilt (subtle for 3D atlases that already animate physically)
+    let extraY = 0;
+    let tiltRad = 0;
+    let shadowScale = 1;
+    if (this.isAlive) {
+      const distPhase = this.walkDistance * Math.PI * 2;
+      if (atlasReady) {
+        if (loco === 'fly') {
+          const hover = Math.sin(this.animTimer * 5.2 + this.col) * 3.0;
+          extraY = -5 + hover;
+          shadowScale = 0.78 - hover * 0.02;
+        } else if (loco === 'hop' && this.isMoving && atlasSheet) {
+          const hopP = atlasFrame / atlasSheet.frames;
+          const air = hopP > 0.12 && hopP < 0.68 ? Math.sin(((hopP - 0.12) / 0.56) * Math.PI) : 0;
+          shadowScale = 1 - air * 0.32;
+        } else if (this.isMoving) {
+          const st = Math.abs(Math.cos(distPhase));
+          shadowScale = 1 - st * 0.1;
+        }
+      } else if (loco === 'fly') {
+        const hover = Math.sin(this.animTimer * 5.2 + this.col) * 4.5;
+        extraY = -6 + hover;
+        shadowScale = 0.8 - hover * 0.025;
+      } else if (loco === 'hop' && this.isMoving) {
+        shadowScale = runFrameIndex === 2 ? 0.68 : runFrameIndex === 3 ? 1.18 : 0.95;
+      } else if (loco === 'scuttle' && this.isMoving) {
+        const sc = Math.sin(distPhase * 2.2);
+        tiltRad = sc * 0.085;
+        extraY = -Math.abs(sc) * 2.5;
+      } else if (loco === 'heavy' && this.isMoving) {
+        const st = Math.abs(Math.sin(distPhase * 0.9));
+        extraY = -st * 5;
+        tiltRad = Math.sin(distPhase * 0.9) * 0.04;
+        shadowScale = 1 - st * 0.1;
+      } else if (this.isMoving) {
+        const st = Math.abs(Math.sin(distPhase * 1.2));
+        extraY = -st * 3.5;
+        tiltRad = Math.sin(distPhase * 1.2) * 0.05;
+        shadowScale = 1 - st * 0.12;
+      }
+    }
 
     if (!this.isAlive) {
       const t = this.deathTimer / DEATH_ANIM_TIME;
@@ -687,64 +1034,133 @@ export class Enemy extends Entity {
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - t);
       ctx.translate(x, y + sink);
+      if (!atlasReady && this.facingLeft) ctx.scale(-1, 1);
       ctx.scale(1 + t * 0.4, Math.max(0.15, 1 - t * 0.85));
-      // ENEMY_ANIM's idle frame 0 is byte-identical to the single-frame PNG this used to read
-      // from Sprites[kind] (confirmed in CREDITS.txt) - using it here instead means boss kinds
-      // don't need their own flat Sprites.ts entry just for the death-fade pose.
-      ctx.drawImage(ENEMY_ANIM[this.kind].idle.frames[0], -w / 2, -h, w, h);
-      // Desaturate toward gray as the death animation plays, same composite-fill technique
-      // as the hit-flash/elite tint below (cheaper than ctx.filter and keeps things at 60fps).
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = `rgba(128,128,128,${Math.min(0.85, t * 0.85)})`;
-      ctx.fillRect(-w / 2, -h, w, h);
+      if (atlasReady && atlas) {
+        const fw = atlas.idle.frameW;
+        const fh = atlas.idle.frameH;
+        ctx.drawImage(atlas.idle.image, 0, this.dirIndex8 * fh, fw, fh, -w / 2, -h + 6, w, h);
+        const sil = getSilhouette(atlas.idle.image, '#585866');
+        ctx.globalAlpha = Math.max(0, 1 - t) * Math.min(0.6, t * 0.6);
+        ctx.drawImage(sil, 0, this.dirIndex8 * fh, fw, fh, -w / 2, -h + 6, w, h);
+      } else {
+        const deathImg = getTintedEnemyFrame(isoClip.idle[0], isoClip.tint);
+        if (deathImg instanceof HTMLCanvasElement || (deathImg.complete && deathImg.naturalWidth > 0)) {
+          ctx.drawImage(deathImg, -w / 2, -h, w, h);
+          const sil = getSilhouette(deathImg, '#585866');
+          ctx.globalAlpha = Math.max(0, 1 - t) * Math.min(0.6, t * 0.6);
+          ctx.drawImage(sil, -w / 2, -h, w, h);
+        }
+      }
       ctx.restore();
       return;
     }
 
-    if (this.isBoss) this.renderBossTelegraph(ctx, x, y, h);
+    if (this.isBoss) this.renderBossTelegraph(ctx, baseX, baseY, h);
 
-    const anim = ENEMY_ANIM[this.kind];
-    const frameImg = (this.isMoving ? anim.run : anim.idle).frameAt(this.animTimer);
-    // Volley's own telegraph (Phase 2): the boss flashes white, same composite technique as the
-    // incoming-hit flash below, just driven by its own wind-up timer instead of damage taken.
+    // Subtle ground contact shadow anchors monsters onto the sunlit isometric ground
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 20, 12, 0.34)';
+    ctx.beginPath();
+    const shadowR = (this.isBoss ? 44 : this.kind === 'slime' ? 19 : 20 * eliteScale) * shadowScale;
+    ctx.ellipse(baseX + this.knockbackX, baseY + this.knockbackY + GROUND_OFFSET - 1, shadowR, shadowR * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
     const volleyFlash =
       this.isBoss && this.bossAttackState === 'volleyTelegraph'
         ? 0.35 + 0.35 * Math.sin(this.bossAttackElapsed * 25)
         : 0;
 
+    const drawImg = atlasReady && atlasSheet ? atlasSheet.image : getTintedEnemyFrame(frameImg, isoClip.tint);
+    const drawReady = drawImg instanceof HTMLCanvasElement || (drawImg.complete && drawImg.naturalWidth > 0);
     ctx.save();
-    ctx.translate(x, y);
-    if (this.elite) {
-      const sil = getSilhouette(frameImg, ELITE_COLOR[this.elite]);
-      const pulse = 0.5 + 0.5 * Math.sin(this.animTimer * 2.4);
-      const r = 1.5 + pulse * 1.0;
-      ctx.globalAlpha = 0.55 + pulse * 0.4;
-      for (const [dx, dy] of OUTLINE_DIRS) ctx.drawImage(sil, -w / 2 + dx * r, -h + dy * r, w, h);
-      ctx.globalAlpha = 1;
+    ctx.translate(x + meleeOffX, y + meleeOffY + extraY);
+    if (!atlasReady && this.facingLeft) ctx.scale(-1, 1);
+    if (tiltRad !== 0) ctx.rotate(tiltRad);
+    if (squashX !== 1 || squashY !== 1) ctx.scale(squashX, squashY);
+    if (atlasReady && atlasSheet) {
+      const sx = atlasFrame * atlasSheet.frameW;
+      const sy = this.dirIndex8 * atlasSheet.frameH;
+      const footBias = this.isBoss ? 12 : 6;
+      if (this.elite && drawReady) {
+        const sil = getSilhouette(atlasSheet.image, ELITE_COLOR[this.elite]);
+        const pulse = 0.5 + 0.5 * Math.sin(this.animTimer * 2.4);
+        const r = 1.5 + pulse * 1.0;
+        ctx.globalAlpha = 0.55 + pulse * 0.4;
+        for (const [odx, ody] of OUTLINE_DIRS) {
+          ctx.drawImage(sil, sx, sy, atlasSheet.frameW, atlasSheet.frameH, -w / 2 + odx * r, -h + footBias + ody * r, w, h);
+        }
+        ctx.globalAlpha = 1;
+      }
+      if (drawReady) {
+        ctx.drawImage(atlasSheet.image, sx, sy, atlasSheet.frameW, atlasSheet.frameH, -w / 2, -h + footBias, w, h);
+      }
+    } else {
+      if (this.elite && drawReady) {
+        const sil = getSilhouette(drawImg, ELITE_COLOR[this.elite]);
+        const pulse = 0.5 + 0.5 * Math.sin(this.animTimer * 2.4);
+        const r = 1.5 + pulse * 1.0;
+        ctx.globalAlpha = 0.55 + pulse * 0.4;
+        for (const [dx, dy] of OUTLINE_DIRS) ctx.drawImage(sil, -w / 2 + dx * r, -h + dy * r, w, h);
+        ctx.globalAlpha = 1;
+      }
+      if (drawReady) {
+        ctx.drawImage(drawImg, -w / 2, -h, w, h);
+      }
     }
-    ctx.drawImage(frameImg, -w / 2, -h, w, h);
+    const drawOverlayTint = (color: string, alpha: number) => {
+      if (!drawReady || alpha <= 0.01) return;
+      const sil = getSilhouette(drawImg, color);
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      if (atlasReady && atlasSheet) {
+        const sx = atlasFrame * atlasSheet.frameW;
+        const sy = this.dirIndex8 * atlasSheet.frameH;
+        const footBias = this.isBoss ? 12 : 6;
+        ctx.drawImage(sil, sx, sy, atlasSheet.frameW, atlasSheet.frameH, -w / 2, -h + footBias, w, h);
+      } else {
+        ctx.drawImage(sil, -w / 2, -h, w, h);
+      }
+      ctx.restore();
+    };
     if (this.hitFlashTimer > 0 || volleyFlash > 0) {
-      const alpha = Math.max((this.hitFlashTimer / HIT_FLASH_TIME) * 0.75, volleyFlash);
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = `rgba(255,255,255,${alpha})`;
-      ctx.fillRect(-w / 2, -h, w, h);
+      const alpha = Math.max((this.hitFlashTimer / HIT_FLASH_TIME) * 0.78, volleyFlash);
+      drawOverlayTint('#ffffff', alpha);
     }
-    if (this.stunTimer > 0 || this.slowTimer > 0 || this.bleed) {
-      ctx.globalCompositeOperation = 'source-atop';
-      if (this.slowTimer > 0) {
-        ctx.fillStyle = 'rgba(90,150,255,0.3)';
-        ctx.fillRect(-w / 2, -h, w, h);
-      }
-      if (this.bleed) {
-        ctx.fillStyle = `rgba(210,30,40,${0.2 + 0.12 * Math.sin(this.animTimer * 8)})`;
-        ctx.fillRect(-w / 2, -h, w, h);
-      }
-      if (this.stunTimer > 0) {
-        ctx.fillStyle = 'rgba(255,240,120,0.22)';
-        ctx.fillRect(-w / 2, -h, w, h);
-      }
-    }
+    if (this.slowTimer > 0) drawOverlayTint('#5a96ff', 0.3);
+    if (this.bleed) drawOverlayTint('#d21e28', 0.2 + 0.12 * Math.sin(this.animTimer * 8));
+    if (this.stunTimer > 0) drawOverlayTint('#fff078', 0.24);
     ctx.restore();
+
+    // Crisp aiming glint / charging orb above ranged monsters during their pre-shot windup
+    const rangedSpec = RANGED_SPECS[this.kind];
+    if (rangedSpec && this.rangedWindup > 0) {
+      const progress = 1 - this.rangedWindup / rangedSpec.windup;
+      const gx = x + (this.facingLeft ? -14 : 14);
+      const gy = y + extraY - h * 0.58;
+      const r = 4 + progress * 9;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = rangedSpec.telegraphColor;
+      ctx.globalAlpha = 0.45 + progress * 0.5;
+      ctx.beginPath();
+      ctx.arc(gx, gy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - r * 1.4);
+      ctx.lineTo(gx + r * 0.3, gy - r * 0.3);
+      ctx.lineTo(gx + r * 1.4, gy);
+      ctx.lineTo(gx + r * 0.3, gy + r * 0.3);
+      ctx.lineTo(gx, gy + r * 1.4);
+      ctx.lineTo(gx - r * 0.3, gy + r * 0.3);
+      ctx.lineTo(gx - r * 1.4, gy);
+      ctx.lineTo(gx - r * 0.3, gy - r * 0.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
 
     if (this.stunTimer > 0) {
       ctx.save();
@@ -764,7 +1180,7 @@ export class Enemy extends Entity {
     if (this.elite) {
       ctx.save();
       const color = ELITE_COLOR[this.elite];
-      const name = this.kind.charAt(0).toUpperCase() + this.kind.slice(1);
+      const name = ENEMY_DISPLAY_NAME[this.kind];
       ctx.font = 'bold 11px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
@@ -794,19 +1210,25 @@ export class Enemy extends Entity {
    * (same drawTelegraphRing helper Player's ability cast ring uses) and a flashing highlighted
    * lane along the locked-in Charge direction. Volley's own telegraph (a body flash) is handled
    * inline in render() instead, since it reuses the hit-flash composite directly on the sprite. */
-  private renderBossTelegraph(ctx: CanvasRenderingContext2D, x: number, y: number, h: number) {
-    const cy = y - h / 2;
+  private renderBossTelegraph(ctx: CanvasRenderingContext2D, x: number, y: number, _h: number) {
     if (this.bossAttackState === 'slamTelegraph') {
       const t = Math.min(1, this.bossAttackElapsed / BOSS_SLAM_TELEGRAPH);
-      const radiusPx = t * BOSS_SLAM_RADIUS * TILE_SIZE;
-      drawTelegraphRing(ctx, x, cy, radiusPx, `rgba(255,60,60,${0.3 + t * 0.5})`, 3);
+      const radiusPx = t * BOSS_SLAM_RADIUS * ISO_HALF_W * Math.SQRT2;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1, 0.5);
+      drawTelegraphRing(ctx, 0, 0, radiusPx, `rgba(255,60,60,${0.35 + t * 0.55})`, 4);
+      ctx.restore();
     } else if (this.bossAttackState === 'chargeTelegraph') {
       const flash = 0.35 + 0.35 * Math.sin(this.bossAttackElapsed * 30);
+      const sx = (this.bossChargeDirX - this.bossChargeDirY) * ISO_HALF_W;
+      const sy = (this.bossChargeDirX + this.bossChargeDirY) * ISO_HALF_H;
+      const stepLen = Math.hypot(sx, sy) || TILE_SIZE;
       ctx.save();
-      ctx.translate(x, cy);
-      ctx.rotate(Math.atan2(this.bossChargeDirY, this.bossChargeDirX));
+      ctx.translate(x, y);
+      ctx.rotate(Math.atan2(sy, sx));
       ctx.fillStyle = `rgba(255,210,80,${Math.max(0.2, flash)})`;
-      ctx.fillRect(0, -TILE_SIZE * BOSS_CHARGE_HALF_WIDTH, BOSS_CHARGE_LENGTH * TILE_SIZE, TILE_SIZE * BOSS_CHARGE_HALF_WIDTH * 2);
+      ctx.fillRect(0, -TILE_SIZE * BOSS_CHARGE_HALF_WIDTH * 0.7, BOSS_CHARGE_LENGTH * stepLen, TILE_SIZE * BOSS_CHARGE_HALF_WIDTH * 1.4);
       ctx.restore();
     }
   }

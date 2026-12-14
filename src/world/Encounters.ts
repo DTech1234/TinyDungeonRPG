@@ -30,11 +30,13 @@ interface KindBase {
 const KIND_BASES: KindBase[] = [
   { kind: 'slime', maxHealth: 16, damage: 3, xpReward: 7, respawnTime: 9, minDepth: 1 },
   { kind: 'goblin', maxHealth: 20, damage: 5, xpReward: 9, respawnTime: 12, minDepth: 1 },
+  { kind: 'goblin_archer', maxHealth: 14, damage: 3, xpReward: 10, respawnTime: 12, speed: 1.75, minDepth: 2 },
   { kind: 'bat', maxHealth: 11, damage: 4, xpReward: 8, respawnTime: 10, speed: 2.4, minDepth: 2 },
   { kind: 'demon', maxHealth: 28, damage: 6, xpReward: 14, respawnTime: 16, minDepth: 2 },
   { kind: 'spider', maxHealth: 15, damage: 6, xpReward: 11, respawnTime: 12, speed: 2.1, minDepth: 3 },
+  { kind: 'bone_archer', maxHealth: 17, damage: 6, xpReward: 14, respawnTime: 14, speed: 1.9, minDepth: 4 },
   { kind: 'ghost', maxHealth: 18, damage: 7, xpReward: 13, respawnTime: 15, speed: 1.9, minDepth: 4 },
-  { kind: 'wizard', maxHealth: 16, damage: 10, xpReward: 17, respawnTime: 18, minDepth: 5 },
+  { kind: 'wizard', maxHealth: 16, damage: 8, xpReward: 17, respawnTime: 18, minDepth: 5 },
   { kind: 'knight', maxHealth: 42, damage: 11, xpReward: 26, respawnTime: 24, speed: 1.2, minDepth: 6 },
 ];
 

@@ -24,7 +24,8 @@ export class LevelUpBanner {
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
     const t = this.age / LIFETIME;
-    const { x, y } = camera.worldToScreen(this.col, this.row - 1.3);
+    const { x, y: baseY } = camera.worldToScreen(this.col, this.row);
+    const y = baseY - 76 - t * 18;
 
     const popProgress = Math.min(this.age / POP_IN_TIME, 1);
     const scale = 1 + Math.sin(popProgress * Math.PI) * 0.25;

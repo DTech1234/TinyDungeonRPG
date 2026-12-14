@@ -2,15 +2,17 @@ import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
 import { Camera } from '../core/Camera';
 import {
+  collectIsoTileDrawables,
   computeStairsTrail,
   createDungeonMap,
   findNearestWalkable,
   positionHash,
-  renderTileAt,
-  renderWallShadows,
+  renderIsoGround,
+  type IsoDrawable,
   type TileMap,
 } from '../world/TileMap';
 import { roomCenter, type Room } from '../world/DungeonGenerator';
+import { biomeForDepth } from '../world/Biomes';
 import { Player } from '../entities/Player';
 import {
   Enemy,
@@ -29,7 +31,6 @@ import { Projectile } from '../entities/Projectile';
 import { EnemyProjectile } from '../entities/EnemyProjectile';
 import { Trap } from '../entities/Trap';
 import { Fountain } from '../entities/Fountain';
-import { Sprites } from '../core/Sprites';
 import type { Appearance } from '../core/HeroRenderer';
 import { TILE_SIZE } from '../core/Grid';
 import { drawContained } from '../core/renderUtils';
@@ -39,6 +40,7 @@ import { itemIcon, newIconSeed, skillIcon } from '../core/Icons';
 import { ParticleSystem } from '../core/Particles';
 import { VfxSystem } from '../core/Vfx';
 import { SFX } from '../core/Audio';
+import { Ambience } from '../core/Ambience';
 import { Music } from '../core/Music';
 import { Minimap } from '../core/Minimap';
 import {
@@ -65,7 +67,8 @@ import {
   BOSS_VOLLEY_BASE_DAMAGE,
 } from '../world/Encounters';
 import { rollFloorModifier, type FloorModifier } from '../world/FloorModifiers';
-import { ARMOR_SLOTS, ARMOR_SLOT_BASE_NAME, ARMOR_SLOT_BASE_VALUE, type ArmorSlot } from '../entities/Equipment';
+import { ARMOR_SLOTS, ARMOR_SLOT_BASE_VALUE, type ArmorSlot } from '../entities/Equipment';
+import { buildItemName } from '../entities/ItemCatalog';
 import type { ClassId } from '../entities/Classes';
 import type { AbilitySlot } from '../core/InputManager';
 import { PauseScene } from './PauseScene';
@@ -76,7 +79,7 @@ import { SkillsScene } from './SkillsScene';
 
 const ABILITY_SLOTS: AbilitySlot[] = ['Q', 'W', 'E', 'R'];
 
-type Drawable = { row: number; render(ctx: CanvasRenderingContext2D, camera: Camera): void };
+type WorldEntityDrawable = { col: number; row: number; render(ctx: CanvasRenderingContext2D, camera: Camera): void };
 
 const POTION_HEAL = 15;
 const PICKUP_COLLECT_RANGE = 0.6;
@@ -226,6 +229,10 @@ export class GameplayScene implements Scene {
   private camera: Camera;
   readonly player: Player;
   private stairs: Stairs;
+  private backExit: Stairs | null = null;
+  private readonly zoneCache: Map<number, GameplayScene>;
+  private exitCooldown = 0.6;
+  private zoneBannerTimer = 2.6;
   private spawnPoints: SpawnPoint[];
   private chests: Chest[];
   private traps: Trap[];
@@ -268,9 +275,19 @@ export class GameplayScene implements Scene {
   private hordeBlueprints: SpawnBlueprint[] = [];
   private darkBannerTimer = 0;
 
-  constructor(private game: Game, private depth: number = 1, carryPlayer?: Player, classId: ClassId = 'paladin', appearance?: Appearance) {
+  constructor(
+    private game: Game,
+    private depth: number = 1,
+    carryPlayer?: Player,
+    classId: ClassId = 'paladin',
+    appearance?: Appearance,
+    zoneCache?: Map<number, GameplayScene>,
+  ) {
+    this.zoneCache = zoneCache ?? new Map<number, GameplayScene>();
+    this.zoneCache.set(depth, this);
     const onBossFloor = isBossFloor(depth);
-    const { map, rooms, columns, fountains, traps, roomEntrances } = createDungeonMap(depth, onBossFloor);
+    const { map, rooms, columns, fountains, traps, roomEntrances, backPoint, forwardPoint, roadMarkers } =
+      createDungeonMap(depth, onBossFloor);
     this.map = map;
     this.traps = traps.map((t) => new Trap(t.col, t.row, depth));
     this.fountains = fountains.map((f) => new Fountain(f.basinCol, f.basinRow));
@@ -290,8 +307,13 @@ export class GameplayScene implements Scene {
     this.isDark = this.modifier.id === 'dark';
 
     const startRoom = rooms[0] ?? { x: 2, y: 2, w: 4, h: 4 };
-    const startCenter = roomCenter(startRoom);
-    const start = findNearestWalkable(this.map, startCenter.col, startCenter.row);
+    const startCenter = backPoint ?? roomCenter(startRoom);
+    const backPos = findNearestWalkable(this.map, startCenter.col, startCenter.row);
+    // When arriving from a previous zone (depth > 1), place a West return-road exit and step slightly inside
+    if (depth > 1) {
+      this.backExit = new Stairs(backPos.col, backPos.row, depth, 'back');
+    }
+    const start = depth > 1 ? findNearestWalkable(this.map, backPos.col + 2, backPos.row) : backPos;
     if (carryPlayer) {
       carryPlayer.teleportTo(start.col, start.row);
       this.player = carryPlayer;
@@ -300,23 +322,27 @@ export class GameplayScene implements Scene {
     }
     this.player.vfx = this.vfx;
     this.player.depth = depth;
+    this.camera.x = this.player.col;
+    this.camera.y = this.player.row;
 
-    // On a boss floor, this last room is the forced arena (DungeonGenerator pushes it in last) -
-    // the stairs sit "immediately past" the boss, offset from its spawn point so they don't
-    // overlap, instead of the usual graph-farthest-room center.
+    // On a boss floor, this last room is the forced arena / courtyard -
+    // the forward exit sits just past the boss and stays locked until the boss falls.
     const stairsRoom = rooms[rooms.length - 1] ?? startRoom;
-    const stairsCenter = roomCenter(stairsRoom);
+    const stairsCenter = forwardPoint ?? roomCenter(stairsRoom);
     const stairsAnchor = onBossFloor
       ? { col: stairsCenter.col + Math.max(2, Math.floor(stairsRoom.w / 3)), row: stairsCenter.row }
       : stairsCenter;
     const stairsPos = findNearestWalkable(this.map, stairsAnchor.col, stairsAnchor.row);
-    this.stairs = new Stairs(stairsPos.col, stairsPos.row);
+    this.stairs = new Stairs(stairsPos.col, stairsPos.row, depth, 'forward');
     this.stairs.locked = onBossFloor;
     this.minimap = new Minimap(this.map);
     this.minimap.update(0, this.player.col, this.player.row);
-    // Stairs breadcrumb trail (wayfinding/balance milestone) - computed once per floor load,
-    // never per frame.
-    this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
+    // Wayfinding breadcrumb trail: road markers on open-world maps, BFS wall trail in dungeons.
+    if (roadMarkers && roadMarkers.length > 0) {
+      this.map.setTrail(new Set(roadMarkers.map((m) => `${m.col},${m.row}`)));
+    } else {
+      this.map.setTrail(computeStairsTrail(this.map, start, stairsPos));
+    }
     if (this.isDark) {
       this.distToStairs = this.computeDistanceField(stairsPos);
       this.startDist = Math.max(1, this.distanceToStairs(this.player.col, this.player.row));
@@ -403,7 +429,8 @@ export class GameplayScene implements Scene {
 
   enter() {
     document.body.classList.add('scene-gameplay');
-    Music.playGameplay(this.depth, !!this.boss?.isAlive);
+    Music.playBiome(this.map.biome, !!this.boss?.isAlive);
+    Ambience.setBiome(this.map.biome);
     if (this.isDark) SFX.preloadMonsterSfx();
   }
 
@@ -520,6 +547,15 @@ export class GameplayScene implements Scene {
     };
 
     this.player.softHit = (col, row, amount, color) => spawnDamageNumber(col, row, amount, color);
+    const biome = this.map.biome;
+    this.player.onFootstep = (col, row, moveX, moveY, heavy) => {
+      this.particles.footstep(col, row, biome, moveX, moveY, heavy);
+      SFX.footstep(biome, heavy);
+    };
+    const onEnemyFootstep = (col: number, row: number, dirX: number, dirY: number, heavy: boolean) => {
+      this.particles.footstep(col, row, biome, dirX, dirY, heavy);
+      if (heavy) SFX.footstep(biome, true);
+    };
     const onBleedTick = (enemy: Enemy, amount: number, healFraction: number) => {
       spawnDamageNumber(enemy.col, enemy.row, amount, '#e0505a');
       if (healFraction > 0) this.player.heal(amount * healFraction);
@@ -539,7 +575,7 @@ export class GameplayScene implements Scene {
     this.projectiles = this.projectiles.filter((p) => !p.dead);
 
     for (const ep of this.enemyProjectiles) {
-      ep.update(dt, this.player, onEnemyHitPlayer);
+      ep.update(dt, this.player, this.map, onEnemyHitPlayer);
     }
     this.enemyProjectiles = this.enemyProjectiles.filter((ep) => !ep.dead);
 
@@ -553,16 +589,18 @@ export class GameplayScene implements Scene {
 
     for (const fountain of this.fountains) {
       if (fountain.tryHeal(this.player)) {
-        SFX.pickup();
+        SFX.fountainHeal();
         this.particles.burst(fountain.col, fountain.row, 16, '#8be9a8', { speed: 2.4, life: 0.5, size: 4, gravity: -2 });
       }
     }
 
-    // On a boss floor the stairs stay gated (this.stairs.locked) until the boss is dead.
+    // On a boss floor the forward exit stays gated (this.stairs.locked) until the boss is dead.
+    this.exitCooldown = Math.max(0, this.exitCooldown - dt);
+    this.zoneBannerTimer = Math.max(0, this.zoneBannerTimer - dt);
     this.sealedHintCooldown = Math.max(0, this.sealedHintCooldown - dt);
-    if (this.stairs.isPlayerOnIt(this.player)) {
+    if (this.exitCooldown === 0 && this.stairs.isPlayerOnIt(this.player)) {
       if (!this.stairs.locked) {
-        this.descend();
+        this.travelToZone(this.depth + 1, 'back');
         return;
       }
       if (this.sealedHintCooldown === 0) {
@@ -571,6 +609,10 @@ export class GameplayScene implements Scene {
           new DamageNumber(this.stairs.col, this.stairs.row - 0.8, 'Sealed - defeat the boss', '#ff8a80'),
         );
       }
+    }
+    if (this.exitCooldown === 0 && this.backExit && this.backExit.isPlayerOnIt(this.player)) {
+      this.travelToZone(this.depth - 1, 'forward');
+      return;
     }
 
     if (this.boss) {
@@ -588,11 +630,12 @@ export class GameplayScene implements Scene {
           this.camera.shake(10, 0.3);
           this.particles.burst(col, row, 30, '#ff6b35', { speed: 4, life: 0.6, size: 6 });
         },
+        onEnemyFootstep,
       );
 
       if (!boss.isAlive && !this.bossDefeatedHandled) {
         this.bossDefeatedHandled = true;
-        Music.playGameplay(this.depth, false);
+        Music.playBiome(this.map.biome, false);
         // Floor 50 ends the first dungeon: no stairs, the end screen follows the celebration.
         if (this.depth >= FINAL_DEPTH) this.victoryTimer = 4;
         else this.stairs.locked = false;
@@ -633,7 +676,17 @@ export class GameplayScene implements Scene {
       // death-fade timer), so it's always safe - and necessary - to call it unconditionally,
       // including the frame the player's attack (resolved earlier this same frame) just killed it.
       enemy.tickStatuses(dt, onBleedTick);
-      enemy.update(dt, this.player, this.map, onEnemyHitPlayer);
+      enemy.update(
+        dt,
+        this.player,
+        this.map,
+        onEnemyHitPlayer,
+        (dirX, dirY, opts) => {
+          this.enemyProjectiles.push(new EnemyProjectile(enemy.col, enemy.row, dirX, dirY, opts));
+        },
+        undefined,
+        onEnemyFootstep,
+      );
 
       if (!enemy.isAlive) {
         if (enemy.xpReward > 0) {
@@ -701,11 +754,12 @@ export class GameplayScene implements Scene {
     if (this.isDark) this.updateDarkDescent(dt);
 
     for (const chest of this.chests) {
+      chest.update(dt);
       const loot = chest.tryOpen(this.player);
       if (loot) {
         this.pickups.push(this.createItemPickup(chest.col, chest.row, loot));
         SFX.chestOpen();
-        this.particles.burst(chest.col, chest.row, 10, '#e8c766', { speed: 2.2, life: 0.5, size: 4, gravity: -1 });
+        this.particles.burst(chest.col, chest.row, 14, '#ffe27a', { speed: 2.4, life: 0.55, size: 4.5, gravity: -1.4 });
       }
     }
 
@@ -923,8 +977,9 @@ export class GameplayScene implements Scene {
     const alpha = DARK_MAX_ALPHA * ramp * ramp * (3 - 2 * ramp);
     if (alpha <= 0.005) return;
     const r = this.visionRadiusPx(this.darkProgress, w, h);
-    const px = w / 2 + (this.player.col - this.camera.x) * TILE_SIZE * this.camera.zoom;
-    const py = h / 2 + (this.player.row - this.camera.y) * TILE_SIZE * this.camera.zoom;
+    const pScreen = this.camera.worldToScreen(this.player.col, this.player.row);
+    const px = w / 2 + pScreen.x * this.camera.zoom;
+    const py = h / 2 + pScreen.y * this.camera.zoom;
     const x0 = px - r;
     const y0 = py - r;
     const x1 = px + r;
@@ -960,9 +1015,34 @@ export class GameplayScene implements Scene {
     ctx.restore();
   }
 
-  private descend() {
+  /** Places the player safely just inside the West ('back') or East ('forward') road when revisiting a cached zone. */
+  arriveFrom(side: 'back' | 'forward', carryPlayer: Player) {
+    carryPlayer.vfx = this.vfx;
+    carryPlayer.depth = this.depth;
+    const anchor = side === 'forward' ? this.stairs : (this.backExit ?? { col: carryPlayer.col, row: carryPlayer.row });
+    const offsetCol = side === 'forward' ? anchor.col - 2 : anchor.col + 2;
+    const dest = findNearestWalkable(this.map, offsetCol, anchor.row);
+    carryPlayer.teleportTo(dest.col, dest.row);
+    this.camera.x = dest.col;
+    this.camera.y = dest.row;
+    this.projectiles = [];
+    this.enemyProjectiles = [];
+    this.exitCooldown = 0.75;
+    this.zoneBannerTimer = 2.2;
+  }
+
+  private travelToZone(targetDepth: number, arriveSide: 'back' | 'forward') {
     SFX.descendFloor();
-    this.game.scenes.change(new GameplayScene(this.game, this.depth + 1, this.player));
+    this.zoneCache.set(this.depth, this);
+    const existing = this.zoneCache.get(targetDepth);
+    if (existing) {
+      existing.arriveFrom(arriveSide, this.player);
+      this.game.scenes.change(existing);
+      return;
+    }
+    const next = new GameplayScene(this.game, targetDepth, this.player, undefined, undefined, this.zoneCache);
+    if (arriveSide === 'forward') next.arriveFrom('forward', this.player);
+    this.game.scenes.change(next);
   }
 
   /** `forceDrop` (Elite and boss kills) skips the "nothing" outcome and the potion branch,
@@ -1013,12 +1093,12 @@ export class GameplayScene implements Scene {
     const quality = rarity === 'legendary' || rarity === 'mythic' ? 0.85 + Math.random() * 0.15 : undefined;
     const affixes = rollAffixes(affixCount, depthMult, quality);
     const mythicEffect = rarity === 'mythic' ? rollMythicEffect() : undefined;
-    const prefix = rarity === 'mythic' ? 'Mythic ' : rarity === 'legendary' ? 'Ancient ' : '';
     const armorSlot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === kind);
-    const baseName = armorSlot ? ARMOR_SLOT_BASE_NAME[armorSlot] : kind === 'ruby_blade' ? 'Ruby Blade' : 'Iron Sword';
     const iconSeed = newIconSeed();
-    const icon = itemIcon({ id: '', rarity, slot: armorSlot, iconSeed }, this.player.classDef.id);
-    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect, name: prefix + baseName, icon, iconSeed });
+    const classId = this.player.classDef.id;
+    const icon = itemIcon({ id: '', rarity, slot: armorSlot, iconSeed }, classId);
+    const name = buildItemName({ id: '', rarity, classId, slot: armorSlot, iconSeed, affixes });
+    return new Pickup(col, row, kind, { rarity, affixes, mythicEffect, name, icon, iconSeed });
   }
 
   /** Stacks the labels of item drops lying close together so their plates don't overlap. */
@@ -1055,23 +1135,27 @@ export class GameplayScene implements Scene {
     const depthMult = depthMultiplier(this.depth);
     const rarity = pickup.loot?.rarity ?? 'common';
     const rarityMult = RARITY_BASE_MULT[rarity];
-    const namePrefix = rarity === 'mythic' ? 'Mythic ' : rarity === 'legendary' ? 'Ancient ' : '';
     const affixes = pickup.loot?.affixes ?? [];
     const mythicEffect = pickup.loot?.mythicEffect;
+    const iconSeed = pickup.loot?.iconSeed;
+    const classId = this.player.classDef.id;
 
     if (pickup.kind === 'potion') {
       this.player.heal(POTION_HEAL * (this.modifier.potionHealMult ?? 1));
     } else if (pickup.kind === 'iron_sword') {
       const bonus = Math.round(6 * depthMult * rarityMult);
-      this.player.addWeapon('iron', `${namePrefix}Iron Sword`, bonus, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
+      const name = pickup.loot?.name ?? buildItemName({ id: '', rarity, classId, iconSeed, affixes });
+      this.player.addWeapon('iron', name, bonus, affixes, rarity, mythicEffect, this.depth, iconSeed);
     } else if (pickup.kind === 'ruby_blade') {
       const bonus = Math.round(14 * depthMult * rarityMult);
-      this.player.addWeapon('ruby', `${namePrefix}Ruby Blade`, bonus, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
+      const name = pickup.loot?.name ?? buildItemName({ id: '', rarity, classId, iconSeed, affixes });
+      this.player.addWeapon('ruby', name, bonus, affixes, rarity, mythicEffect, this.depth, iconSeed);
     } else {
       const slot = (Object.keys(ARMOR_PICKUP_KIND) as ArmorSlot[]).find((s) => ARMOR_PICKUP_KIND[s] === pickup.kind);
       if (!slot) return;
       const armorValue = Math.round(ARMOR_SLOT_BASE_VALUE[slot] * depthMult * rarityMult);
-      this.player.addArmor(slot, `${namePrefix}${ARMOR_SLOT_BASE_NAME[slot]}`, armorValue, affixes, rarity, mythicEffect, this.depth, pickup.loot?.iconSeed);
+      const name = pickup.loot?.name ?? buildItemName({ id: '', rarity, classId, slot, iconSeed, affixes });
+      this.player.addArmor(slot, name, armorValue, affixes, rarity, mythicEffect, this.depth, iconSeed);
     }
   }
 
@@ -1087,33 +1171,39 @@ export class GameplayScene implements Scene {
     const h = this.game.canvas.clientHeight;
     const view = { w, h };
 
-    ctx.fillStyle = '#0d0a14';
+    const biomeCfg = biomeForDepth(this.depth);
+    ctx.fillStyle = this.isDark ? biomeCfg.darkBgFill : biomeCfg.bgFill;
     ctx.fillRect(0, 0, w, h);
 
     this.camera.beginFrame(ctx);
 
-    // Flat ground has no height, so it never needs depth-sorting against characters -
-    // draw it all first, unconditionally. Only "stuff on the ground" needs relative
-    // ordering (by continuous row position) so closer-to-camera things draw on top.
-    this.map.forEachTile((col, row, type) => {
-      renderTileAt(ctx, this.camera, this.map, col, row, type);
-    });
-    renderWallShadows(ctx, this.camera, this.map);
+    // Pass 1: flat isometric 2:1 ground diamonds & biome decals, viewport-culled back-to-front.
+    renderIsoGround(ctx, this.camera, this.map, w, h);
+    for (const trap of this.traps) trap.render(ctx, this.camera);
     this.renderTorchLights(ctx);
     this.player.renderZones(ctx, this.camera);
     this.vfx.render(ctx, 'under', view);
 
-    const drawables: Drawable[] = [
+    // Pass 2: unified isometric depth-sorted layer (biome walls/trees/houses, landmarks,
+    // player, monsters, chests, pickups, forward & back road exits, projectiles).
+    const entities: WorldEntityDrawable[] = [
       this.player,
       ...this.visibleEnemies,
       ...this.chests,
-      ...this.traps,
       ...this.pickups,
       this.stairs,
+      ...(this.backExit ? [this.backExit] : []),
       ...this.projectiles,
       ...this.enemyProjectiles,
     ];
-    drawables.sort((a, b) => a.row - b.row);
+    const drawables: IsoDrawable[] = [
+      ...collectIsoTileDrawables(this.camera, this.map, w, h, this.player.col, this.player.row),
+      ...entities.map((e) => ({
+        depth: e.col + e.row,
+        render: (c: CanvasRenderingContext2D, cam: Camera) => e.render(c, cam),
+      })),
+    ];
+    drawables.sort((a, b) => a.depth - b.depth);
     for (const d of drawables) d.render(ctx, this.camera);
     for (const pickup of this.pickups) pickup.renderLabel(ctx, this.camera);
 
@@ -1128,12 +1218,16 @@ export class GameplayScene implements Scene {
     this.renderVignette(ctx, w, h);
     if (this.isDark) this.renderDarkness(ctx, w, h);
     this.renderHUD(ctx);
+    this.renderZoneBanner(ctx, w, h);
     if (this.isDark) this.renderDarkBanner(ctx, w, h);
     this.minimap.render(ctx, w, h, {
       playerCol: this.player.col,
       playerRow: this.player.row,
+      facingCol: this.player.facing.x,
+      facingRow: this.player.facing.y,
       classId: this.player.classDef.id,
       stairs: this.stairs,
+      backExit: this.backExit,
       boss: this.boss && this.boss.isAlive ? this.boss : null,
       enemies: this.livingEnemies,
     });
@@ -1159,31 +1253,56 @@ export class GameplayScene implements Scene {
       const flicker = Math.max(0, Math.min(1, breathing * 0.75 + 0.25 + jitter));
 
       const { x, y } = this.camera.worldToScreen(light.col, light.row);
-      const radiusPx = light.radius * TILE_SIZE;
-      const alpha = light.peakAlpha * flicker;
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, radiusPx);
+      const radiusPx = light.radius * TILE_SIZE * 1.25;
+      const alpha = light.peakAlpha * 0.55 * flicker;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(1, 0.5);
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, radiusPx);
       grad.addColorStop(0, `rgba(${TORCH_COLOR}, ${alpha})`);
       grad.addColorStop(1, `rgba(${TORCH_COLOR}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(x, y, radiusPx, 0, Math.PI * 2);
+      ctx.arc(0, 0, radiusPx, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
     }
     ctx.restore();
   }
 
-  /** Screen-space torch-lit-radius darkness so the dungeon feels enclosed/atmospheric
-   * instead of a flat lit box, and softens the hard edges of the rectangular rooms. */
+  /** Subtle biome-tinted edge framing so sunlit Plains stay bright while Caves/Dungeons feel atmospheric. */
   private renderVignette(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const biomeCfg = biomeForDepth(this.depth);
     const cx = w / 2;
     const cy = h / 2;
-    const innerR = Math.min(w, h) * 0.28;
-    const outerR = Math.min(w, h) * 0.65;
+    const innerR = Math.min(w, h) * 0.36;
+    const outerR = Math.min(w, h) * 0.78;
     const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, 'rgba(4,2,8,0.85)');
+    grad.addColorStop(1, `rgba(${biomeCfg.vignetteRgb},${biomeCfg.vignetteAlpha})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
+  }
+
+  private renderZoneBanner(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    if (this.zoneBannerTimer <= 0 || this.isDark) return;
+    const alpha = Math.min(1, this.zoneBannerTimer / 0.7, (2.6 - this.zoneBannerTimer) / 0.35 + 0.25);
+    const biomeCfg = biomeForDepth(this.depth);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 28px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillText(biomeCfg.name, w / 2 + 2, h * 0.19 + 2);
+    ctx.fillStyle = '#fff0b8';
+    ctx.fillText(biomeCfg.name, w / 2, h * 0.19);
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    const sub = isBossFloor(this.depth) ? `Zone ${this.depth} — Boss Territory` : `Zone ${this.depth}`;
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillText(sub, w / 2 + 1, h * 0.19 + 22);
+    ctx.fillStyle = '#c8e4ff';
+    ctx.fillText(sub, w / 2, h * 0.19 + 21);
+    ctx.restore();
   }
 
   private renderHUD(ctx: CanvasRenderingContext2D) {
@@ -1191,15 +1310,16 @@ export class GameplayScene implements Scene {
     const h = this.game.canvas.clientHeight;
     const player = this.player;
 
-    // --- Top-left: level / XP / weapon (compact) ---
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(12, 12, 230, 76);
+    // --- Top-left: level / XP / zone / weapon (compact) ---
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(12, 12, 290, 78);
 
     ctx.fillStyle = '#f5e6c8';
     ctx.font = 'bold 13px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    const modifierSuffix = this.modifier.id !== 'calm' ? ` (${this.modifier.name})` : '';
-    ctx.fillText(`${player.classDef.name} Lv.${player.level} - D${this.depth}${modifierSuffix}`, 22, 32);
+    const biomeCfg = biomeForDepth(this.depth);
+    const modifierSuffix = this.modifier.id !== 'calm' ? ` · ${this.modifier.name}` : '';
+    ctx.fillText(`${player.classDef.name} Lv.${player.level} · ${biomeCfg.name} Z${this.depth}${modifierSuffix}`, 22, 32);
 
     ctx.fillStyle = 'rgba(255,255,255,0.15)';
     ctx.fillRect(22, 40, 176, 6);

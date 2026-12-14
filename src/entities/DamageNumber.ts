@@ -27,7 +27,8 @@ export class DamageNumber {
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
     const t = this.age / LIFETIME;
-    const { x, y } = camera.worldToScreen(this.col, this.row - t * RISE_DISTANCE);
+    const { x, y: baseY } = camera.worldToScreen(this.col, this.row);
+    const y = baseY - 28 - t * RISE_DISTANCE * 48;
 
     ctx.globalAlpha = Math.max(0, 1 - t);
     ctx.fillStyle = '#000';

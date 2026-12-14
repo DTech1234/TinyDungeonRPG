@@ -3,6 +3,7 @@ import type { Scene } from '../core/SceneManager';
 import type { GameplayScene } from './GameplayScene';
 import { drawPanel } from '../core/UiPanel';
 import { SFX, audioSettings } from '../core/Audio';
+import { Ambience } from '../core/Ambience';
 import { Music } from '../core/Music';
 
 const PANEL_W = 380;
@@ -44,10 +45,12 @@ export class PauseScene implements Scene {
 
   enter() {
     Music.duck(true);
+    Ambience.duck(true);
   }
 
   exit() {
     Music.duck(false);
+    Ambience.duck(false);
   }
 
   private layout() {

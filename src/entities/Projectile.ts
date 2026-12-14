@@ -70,9 +70,10 @@ export class Projectile {
 
   render(ctx: CanvasRenderingContext2D, camera: Camera) {
     const { x, y } = camera.worldToScreen(this.col, this.row);
+    const sd = camera.worldDirToScreen(this.dirX, this.dirY);
     ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(Math.atan2(this.dirY, this.dirX) + Math.PI / 4);
+    ctx.translate(x, y - 16);
+    ctx.rotate(Math.atan2(sd.y, sd.x) + Math.PI / 4);
     ctx.drawImage(Sprites.arrow, -SPRITE_SIZE / 2, -SPRITE_SIZE / 2, SPRITE_SIZE, SPRITE_SIZE);
     ctx.restore();
   }

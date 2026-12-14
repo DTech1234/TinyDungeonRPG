@@ -16,9 +16,9 @@ export default defineConfig({
       },
       includeAssets: ['icons/icon-192.png', 'icons/icon-512.png'],
       manifest: {
-        name: 'Tiny Dungeon RPG',
-        short_name: 'TinyRPG',
-        description: 'A real-time action RPG with leveling and gear progression.',
+        name: 'Tiny RPG',
+        short_name: 'Tiny RPG',
+        description: 'A vibrant 2:1 isometric fantasy action RPG with modular 3D gear and open realms.',
         theme_color: '#1a1326',
         background_color: '#1a1326',
         display: 'standalone',
@@ -32,7 +32,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,png,svg,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,png,jpg,svg,webmanifest}'],
         // Music (~10 MB) is not precached; each track is cached the first time it plays.
         // rangeRequests lets the <audio> element seek/stream from the cached copy offline.
         runtimeCaching: [

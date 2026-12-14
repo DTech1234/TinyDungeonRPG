@@ -1,5 +1,5 @@
 import type { Camera } from '../core/Camera';
-import { TILE_SIZE } from '../core/Grid';
+import { ISO_HALF_W, TILE_SIZE } from '../core/Grid';
 
 const TAU = Math.PI * 2;
 
@@ -53,50 +53,119 @@ export function renderZone(ctx: CanvasRenderingContext2D, camera: Camera, z: Gro
   if (z.kind === 'trail') {
     const p1 = camera.worldToScreen(z.col, z.row);
     const p2 = camera.worldToScreen(z.col2, z.row2);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6);
     ctx.lineCap = 'round';
-    ctx.strokeStyle = `rgba(255,214,120,${0.16 * a})`;
-    ctx.lineWidth = z.radius * 2 * TILE_SIZE;
+    ctx.strokeStyle = `rgba(120,210,255,${0.18 * a})`;
+    ctx.lineWidth = z.radius * 1.9 * TILE_SIZE;
     ctx.beginPath();
     ctx.moveTo(p1.x, p1.y);
     ctx.lineTo(p2.x, p2.y);
     ctx.stroke();
-    ctx.strokeStyle = `rgba(255,244,205,${(0.22 + 0.08 * Math.sin(time * 6)) * a})`;
-    ctx.lineWidth = z.radius * 0.8 * TILE_SIZE;
+    ctx.strokeStyle = `rgba(255,226,125,${(0.26 + 0.08 * pulse) * a})`;
+    ctx.lineWidth = z.radius * 0.95 * TILE_SIZE;
     ctx.beginPath();
     ctx.moveTo(p1.x, p1.y);
     ctx.lineTo(p2.x, p2.y);
     ctx.stroke();
+
+    // Glowing golden rune diamonds spaced along the Charge trail
+    const steps = 5;
+    for (let i = 0; i <= steps; i++) {
+      const frac = i / steps;
+      const sx = p1.x + (p2.x - p1.x) * frac;
+      const sy = p1.y + (p2.y - p1.y) * frac;
+      const sz = (7 + 2 * Math.sin(time * 5 + i)) * a;
+      ctx.fillStyle = `rgba(255,248,200,${0.65 * a})`;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - sz * 0.55);
+      ctx.lineTo(sx + sz, sy);
+      ctx.lineTo(sx, sy + sz * 0.55);
+      ctx.lineTo(sx - sz, sy);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
     return;
   }
   const { x, y } = camera.worldToScreen(z.col, z.row);
-  const R = z.radius * TILE_SIZE;
+  // Exact 2:1 isometric projection of a world circle of radius z.radius tiles
+  const R = z.radius * ISO_HALF_W * Math.SQRT2;
   const pulse = 0.5 + 0.5 * Math.sin(time * 4);
-  const fill = ctx.createRadialGradient(x, y, 0, x, y, R);
-  fill.addColorStop(0, `rgba(255,225,140,${(0.16 + 0.1 * pulse) * a})`);
-  fill.addColorStop(1, `rgba(255,190,80,${(0.05 + 0.05 * pulse) * a})`);
+  ctx.translate(x, y + 4);
+  ctx.scale(1, 0.5);
+
+  // Subtle carved bronze-obsidian trench under the holy sigil so it stays razor-readable on sunlit grass
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = `rgba(38,24,10,${0.42 * a})`;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.98, 0, TAU);
+  ctx.stroke();
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.52, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+
+  const fill = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+  fill.addColorStop(0, `rgba(255,238,165,${(0.28 + 0.1 * pulse) * a})`);
+  fill.addColorStop(0.7, `rgba(255,198,85,${(0.13 + 0.05 * pulse) * a})`);
+  fill.addColorStop(1, `rgba(255,180,60,${0.04 * a})`);
   ctx.fillStyle = fill;
   ctx.beginPath();
-  ctx.arc(x, y, R, 0, TAU);
+  ctx.arc(0, 0, R, 0, TAU);
   ctx.fill();
-  ctx.strokeStyle = `rgba(255,222,130,${(0.55 + 0.25 * pulse) * a})`;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = `rgba(255,232,140,${(0.72 + 0.24 * pulse) * a})`;
+  ctx.lineWidth = 3.2;
   ctx.beginPath();
-  ctx.arc(x, y, R * (0.96 + 0.03 * pulse), 0, TAU);
+  ctx.arc(0, 0, R * (0.97 + 0.02 * pulse), 0, TAU);
   ctx.stroke();
-  if (z.rank >= 3) {
-    ctx.strokeStyle = `rgba(255,240,190,${0.6 * a})`;
-    ctx.lineWidth = 2;
+  ctx.strokeStyle = `rgba(255,246,200,${0.56 * a})`;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.84, 0, TAU);
+  ctx.stroke();
+
+  // Ornate rotating 8-point carved cathedral rose star (two counter-rotating squares + inner cross)
+  ctx.strokeStyle = `rgba(255,242,182,${(z.rank >= 3 ? 0.8 : 0.55) * a})`;
+  ctx.lineWidth = 2.2;
+  for (let sq = 0; sq < 2; sq++) {
+    const rot = time * (sq === 0 ? 0.42 : -0.42) + (sq * Math.PI) / 4;
     ctx.beginPath();
-    for (let i = 0; i < 14; i++) {
-      const ang = time * 0.8 + (i * TAU) / 14;
-      ctx.moveTo(x + Math.cos(ang) * R * 0.5, y + Math.sin(ang) * R * 0.5);
-      ctx.lineTo(x + Math.cos(ang) * R * 0.62, y + Math.sin(ang) * R * 0.62);
+    for (let i = 0; i < 4; i++) {
+      const ang = rot + (i * TAU) / 4;
+      const px = Math.cos(ang) * R * 0.80;
+      const py = Math.sin(ang) * R * 0.80;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     }
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, R * 0.5, 0, TAU);
+    ctx.closePath();
     ctx.stroke();
   }
+
+  // Carved inner ring + cardinal sanctuary blades
+  ctx.strokeStyle = `rgba(255,246,195,${0.62 * a})`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.46, 0, TAU);
+  for (let i = 0; i < 4; i++) {
+    const ang = -time * 0.25 + (i * TAU) / 4;
+    ctx.moveTo(Math.cos(ang) * R * 0.14, Math.sin(ang) * R * 0.14);
+    ctx.lineTo(Math.cos(ang) * R * 0.82, Math.sin(ang) * R * 0.82);
+  }
+  ctx.stroke();
+
+  // Rotating perimeter rune ticks (richer at rank 3)
+  const runeCount = z.rank >= 3 ? 16 : 12;
+  ctx.strokeStyle = `rgba(255,248,210,${(z.rank >= 3 ? 0.82 : 0.52) * a})`;
+  ctx.lineWidth = z.rank >= 3 ? 2.5 : 1.8;
+  ctx.beginPath();
+  for (let i = 0; i < runeCount; i++) {
+    const ang = time * 0.65 + (i * TAU) / runeCount;
+    ctx.moveTo(Math.cos(ang) * R * 0.84, Math.sin(ang) * R * 0.84);
+    ctx.lineTo(Math.cos(ang) * R * 0.96, Math.sin(ang) * R * 0.96);
+  }
+  ctx.stroke();
   ctx.restore();
 }

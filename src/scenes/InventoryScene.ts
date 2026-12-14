@@ -1,10 +1,11 @@
 import type { Game } from '../core/Game';
 import type { Scene } from '../core/SceneManager';
 import type { GameplayScene } from './GameplayScene';
-import { Sprites } from '../core/Sprites';
 import { drawContained } from '../core/renderUtils';
-import { drawIcon, fitScale, itemIcon, type IconSubject } from '../core/Icons';
+import { drawIcon, fitScale, itemIcon, materialsPouchIcon, type IconSubject } from '../core/Icons';
 import { heroFrame } from '../core/HeroRenderer';
+import { drawPaladinGearLayer, IsoPaladin, IsoPaladinAtlas, IsoPaladinGearLayers } from '../core/IsoSprites';
+import { getGearedPaladinFrame, getGearedPaladinSheet } from '../core/IsoPaladinGear';
 import { BAG_LIMIT, LOOT_FILTER_ORDER, type InventoryItem, type CraftAction, type MaterialCost, type LootFilter } from '../entities/Player';
 import { drawPanel, drawPanelTitle, RARITY_COLOR, type Rarity } from '../core/UiPanel';
 import {
@@ -842,22 +843,113 @@ export class InventoryScene implements Scene {
     // --- Paper doll
     if (ui.charRect) {
       const cr = ui.charRect;
-      const frame = heroFrame(player.heroFrames, 'idle', performance.now() / 1000);
-      const scale = Math.max(1, Math.floor(Math.min(cr.w, cr.h) / frame.height));
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
-      ctx.beginPath();
-      ctx.ellipse(cr.x + cr.w / 2, cr.y + cr.h / 2 + frame.height * scale * 0.5 - 2, 22, 6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(
-        frame,
-        Math.round(cr.x + cr.w / 2 - (frame.width * scale) / 2),
-        Math.round(cr.y + cr.h / 2 - (frame.height * scale) / 2),
-        frame.width * scale,
-        frame.height * scale,
-      );
-      ctx.restore();
+      const tNow = performance.now() / 1000;
+      if (player.classDef.id === 'paladin') {
+        const idleAtlas = IsoPaladinAtlas.idle;
+        const atlasReady = idleAtlas.image.complete && idleAtlas.image.naturalWidth > 0;
+        const size = Math.min(cr.w, cr.h) * 0.96;
+        ctx.fillStyle = 'rgba(0,0,0,0.32)';
+        ctx.beginPath();
+        ctx.ellipse(cr.x + cr.w / 2, cr.y + cr.h / 2 + size * 0.42, 28, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        const glowRgb =
+          player.equippedItem.rarity === 'mythic'
+            ? '215,125,255'
+            : player.equippedItem.rarity === 'legendary'
+              ? '255,195,90'
+              : player.equippedWeaponTheme.glowRgb;
+        if (glowRgb) {
+          const pulse = 0.5 + 0.5 * Math.sin(tNow * 3.5);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const gx = cr.x + cr.w / 2;
+          const gy = cr.y + cr.h / 2 + size * 0.4;
+          const gr = 36 + pulse * 6;
+          const grad = ctx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+          grad.addColorStop(0, `rgba(${glowRgb},${0.3 + pulse * 0.12})`);
+          grad.addColorStop(1, `rgba(${glowRgb},0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.ellipse(gx, gy, gr, gr * 0.4, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        if (atlasReady) {
+          const sheet = getGearedPaladinSheet(
+            idleAtlas.image,
+            player.isoPaladinLook,
+            idleAtlas.frameW,
+            idleAtlas.frameH,
+            idleAtlas.mask,
+          );
+          const fIdx = Math.floor(tNow * 10) % idleAtlas.frames;
+          const dx = Math.round(cr.x + cr.w / 2 - size / 2);
+          const dy = Math.round(cr.y + cr.h / 2 - size / 2);
+          // Show SE heroic 3/4 view (row 7) on the paper doll + live 3D Holdout weapon & helmet!
+          ctx.drawImage(
+            sheet,
+            fIdx * idleAtlas.frameW,
+            7 * idleAtlas.frameH,
+            idleAtlas.frameW,
+            idleAtlas.frameH,
+            dx,
+            dy,
+            size,
+            size,
+          );
+          drawPaladinGearLayer(
+            ctx,
+            IsoPaladinGearLayers.weapons[player.paladinWeaponLayerIndex],
+            'idle',
+            7,
+            fIdx,
+            dx,
+            dy,
+            size,
+            size,
+          );
+          const helmIdx = player.paladinHelmetLayerIndex;
+          if (helmIdx !== undefined) {
+            drawPaladinGearLayer(
+              ctx,
+              IsoPaladinGearLayers.helmets[helmIdx],
+              'idle',
+              7,
+              fIdx,
+              dx,
+              dy,
+              size,
+              size,
+            );
+          }
+        } else {
+          const palImg = getGearedPaladinFrame(
+            IsoPaladin.idle[Math.floor(tNow / 0.18) % IsoPaladin.idle.length],
+            player.isoPaladinLook,
+          );
+          const ready = palImg instanceof HTMLCanvasElement || (palImg.complete && palImg.naturalWidth > 0);
+          if (ready) {
+            ctx.drawImage(palImg, Math.round(cr.x + cr.w / 2 - size / 2), Math.round(cr.y + cr.h / 2 - size / 2), size, size);
+          }
+        }
+      } else {
+        const frame = heroFrame(player.heroFrames, 'idle', tNow);
+        const scale = Math.max(1, Math.floor(Math.min(cr.w, cr.h) / frame.height));
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.beginPath();
+        ctx.ellipse(cr.x + cr.w / 2, cr.y + cr.h / 2 + frame.height * scale * 0.5 - 2, 22, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          frame,
+          Math.round(cr.x + cr.w / 2 - (frame.width * scale) / 2),
+          Math.round(cr.y + cr.h / 2 - (frame.height * scale) / 2),
+          frame.width * scale,
+          frame.height * scale,
+        );
+        ctx.restore();
+      }
     }
     DOLL_SLOTS.forEach((slot, i) => {
       const r = ui.dollRects[i];
@@ -929,7 +1021,7 @@ export class InventoryScene implements Scene {
 
     // --- Materials, bag count, message
     const mx = ui.cells.length > 0 ? ui.cells[0].x : p.x + 20;
-    drawContained(ctx, Sprites.materialsPouch, mx, ui.matY, 18, 18);
+    drawContained(ctx, materialsPouchIcon(), mx - 2, ui.matY - 2, 22, 22);
     ctx.font = `12px ${FONT}`;
     ctx.textAlign = 'left';
     ctx.fillStyle = '#d8cbe8';

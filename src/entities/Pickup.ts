@@ -1,9 +1,8 @@
 import type { Camera } from '../core/Camera';
-import { Sprites } from '../core/Sprites';
-import { drawContained } from '../core/renderUtils';
 import type { Affix, MythicEffectId } from '../world/Loot';
 import { RARITY_COLOR, type Rarity } from '../core/UiPanel';
-import { drawIcon, fitScale } from '../core/Icons';
+import { drawIcon, fitScale, potionIcon } from '../core/Icons';
+import { drawPropStripFrame, IsoProps, type IsoPropStrip } from '../core/IsoSprites';
 
 export type PickupKind =
   | 'potion'
@@ -23,7 +22,16 @@ export interface RolledLoot {
   iconSeed: number;
 }
 
-const SPRITE_SIZE = 28;
+const SPRITE_SIZE = 34;
+const LOOT_3D_SIZE = 44;
+
+function lootStripFor(kind: PickupKind): IsoPropStrip {
+  if (kind === 'potion') return IsoProps.loot3d.potion;
+  if (kind === 'iron_sword' || kind === 'ruby_blade') return IsoProps.loot3d.weapon;
+  if (kind === 'armor_helmet') return IsoProps.loot3d.helm;
+  if (kind === 'armor_chest') return IsoProps.loot3d.armor;
+  return IsoProps.loot3d.boots;
+}
 
 export class Pickup {
   col: number;
@@ -55,10 +63,37 @@ export class Pickup {
       return;
     }
     this.renderLight(ctx, x, y);
-    if (this.loot) {
-      drawIcon(ctx, this.loot.icon, x, y, fitScale(this.loot.icon, SPRITE_SIZE + 4));
-    } else {
-      drawContained(ctx, Sprites.potion, x - SPRITE_SIZE / 2, y - SPRITE_SIZE / 2, SPRITE_SIZE, SPRITE_SIZE);
+    const nowSec = performance.now() / 1000;
+    const phase = this.col * 1.37 + this.row * 0.91;
+    const bob = Math.sin(nowSec * 3.4 + phase);
+
+    // Subtle ground contact shadow scales softly as the 3D drop hovers up & down
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 20, 12, 0.34)';
+    ctx.beginPath();
+    const sr = 13.5 - bob * 1.4;
+    ctx.ellipse(x, y + 10, sr, sr * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const strip = lootStripFor(this.kind);
+    const frame = Math.floor((nowSec * 9.5 + phase * 3.0) % strip.frames);
+    const drew3d = drawPropStripFrame(
+      ctx,
+      strip,
+      frame,
+      x - LOOT_3D_SIZE / 2,
+      y + 12 - LOOT_3D_SIZE,
+      LOOT_3D_SIZE,
+      LOOT_3D_SIZE,
+    );
+    if (!drew3d) {
+      if (this.loot) {
+        drawIcon(ctx, this.loot.icon, x, y, fitScale(this.loot.icon, SPRITE_SIZE));
+      } else {
+        const pot = potionIcon();
+        drawIcon(ctx, pot, x, y, fitScale(pot, SPRITE_SIZE));
+      }
     }
   }
 
